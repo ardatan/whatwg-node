@@ -76,7 +76,7 @@
     "lodash": "4.18.1",
     "patch-package": "8.0.1",
     "prettier": "3.10.1",
-    "puppeteer": "25.19.0",
+    "puppeteer": "26.0.0",
     "qs": "6.17.1",
     "rimraf": "6.1.4",
     "tar": "8.0.5",
