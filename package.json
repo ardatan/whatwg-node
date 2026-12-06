@@ -86,7 +86,7 @@
     "vitest": "5.1.2"
   },
   "overrides": {
-    "@pulumi/pulumi": "3.278.0",
+    "@pulumi/pulumi": "3.279.0",
     "cookie": "2.0.2",
     "esbuild": "0.28.2",
     "glob": "14.0.7",
