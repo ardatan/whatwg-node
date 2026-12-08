@@ -44,7 +44,7 @@
     "@hapi/hapi": "21.4.14",
     "@types/compression": "1.8.1",
     "@types/express": "5.0.6",
-    "@types/koa": "3.0.3",
+    "@types/koa": "3.0.4",
     "@types/node": "26.6.11",
     "compression": "1.8.2",
     "express": "5.3.0",
