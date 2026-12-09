@@ -7,6 +7,7 @@ import { getHttpsCheckServerIdentity } from './checkServerIdentity.js';
 import { getUndici } from './getUndici.js';
 import { PonyfillRequest } from './Request.js';
 import { PonyfillResponse } from './Response.js';
+import { canUseBufferedUndiciRequest, fetchUndiciBuffered } from './fetchUndiciBuffered.js';
 import { DEFAULT_ACCEPT_ENCODING, getHeadersObj, isNodeReadable, shouldRedirect } from './utils.js';
 
 let sharedAgent: Dispatcher | undefined;
@@ -188,6 +189,26 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
   const parsedUrl = undici.parseURL(requestUrl);
   const body = getRequestBody(fetchRequest);
   const { dispatcher, ephemeral } = getAgent();
+
+  if (canUseBufferedUndiciRequest(fetchRequest, body)) {
+    let released = false;
+    const releaseEphemeralAgent = () => {
+      if (!ephemeral || released) {
+        return;
+      }
+      released = true;
+      ephemeralAgents.delete(dispatcher);
+      trackTeardown(dispatcher).catch(() => undefined);
+    };
+    return fetchUndiciBuffered(fetchRequest, {
+      undici,
+      headers,
+      signal,
+      body,
+      dispatcher,
+      releaseEphemeralAgent,
+    });
+  }
 
   return new Promise<PonyfillResponse<TResponseJSON>>((resolve, reject) => {
     let outputStream: PassThrough | undefined;

@@ -9,10 +9,25 @@ export type UndiciInterceptors = {
   dns: (opts?: { maxTTL?: number; dualStack?: boolean }) => Dispatcher.DispatcherComposeInterceptor;
 };
 
+export type UndiciRequestResult = {
+  statusCode: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: {
+    bytes(): Promise<Uint8Array>;
+    resume(): void;
+  };
+};
+
+export type UndiciRequestFn = (
+  url: string | URL,
+  options: Record<string, unknown> & { dispatcher?: Dispatcher },
+) => Promise<UndiciRequestResult>;
+
 export type UndiciModule = {
   Agent: typeof Agent;
   parseURL: (url: string | URL | object) => URL;
   interceptors: UndiciInterceptors;
+  request: UndiciRequestFn;
 };
 
 const DISABLE_KEY = Symbol.for('whatwg-node.disable-undici');
@@ -39,6 +54,38 @@ function loadInterceptors(require: NodeRequire, undiciRoot: string): UndiciInter
  * `Symbol.for('undici.globalDispatcher.1')`, which breaks Node's built-in `fetch`
  * when the bundled and npm undici versions disagree (e.g. content-length checks).
  */
+function bindDispatcherRequest(require: NodeRequire, undiciRoot: string): UndiciRequestFn {
+  const apiRequest = require(path.join(undiciRoot, 'lib/api/api-request.js')) as {
+    (this: Dispatcher, opts: Record<string, unknown>, callback?: (err: Error | null, data: UndiciRequestResult) => void): Promise<UndiciRequestResult> | void;
+  };
+  const util = require(path.join(undiciRoot, 'lib/core/util.js')) as {
+    parseURL: (url: string | URL | object) => URL;
+  };
+  return (url, options) => {
+    const dispatcher = options.dispatcher;
+    if (dispatcher == null) {
+      return Promise.reject(new Error('undici dispatcher is required'));
+    }
+    const parsed = util.parseURL(url);
+    const { dispatcher: _dispatcher, ...rest } = options;
+    const opts = {
+      ...rest,
+      origin: parsed.origin,
+      path: parsed.search ? `${parsed.pathname}${parsed.search}` : parsed.pathname,
+      method: (rest.method as string | undefined) || (rest.body ? 'PUT' : 'GET'),
+    };
+    return new Promise((resolve, reject) => {
+      apiRequest.call(dispatcher, opts, (err, data) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve(data!);
+      });
+    });
+  };
+}
+
 function loadUndiciSideEffectFree(require: NodeRequire): UndiciModule {
   const undiciRoot = path.dirname(require.resolve('undici/package.json'));
   const AgentCtor = require(path.join(undiciRoot, 'lib/dispatcher/agent.js')) as typeof Agent;
@@ -49,6 +96,7 @@ function loadUndiciSideEffectFree(require: NodeRequire): UndiciModule {
     Agent: AgentCtor,
     parseURL: util.parseURL.bind(util),
     interceptors: loadInterceptors(require, undiciRoot),
+    request: bindDispatcherRequest(require, undiciRoot),
   };
 }
 
@@ -63,6 +111,7 @@ function loadUndiciWithRestore(require: NodeRequire): UndiciModule {
   if (prevLegacy !== undefined) {
     (globalThis as Record<symbol, unknown>)[LEGACY_DISPATCHER] = prevLegacy;
   }
+  const undiciRoot = path.dirname(require.resolve('undici/package.json'));
   return {
     Agent: undici.Agent,
     parseURL: (url: string | URL | object) =>
@@ -70,6 +119,7 @@ function loadUndiciWithRestore(require: NodeRequire): UndiciModule {
         ? new URL(url as string | URL)
         : new URL(String(url)),
     interceptors: undici.interceptors,
+    request: (url, options) => undici.request(url, options),
   };
 }
 

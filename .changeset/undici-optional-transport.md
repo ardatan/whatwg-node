@@ -12,3 +12,8 @@ removed so the headers match the decoded body (same on the `node:http` fallback)
 
 Without `undici`, or on Bun / Deno, behavior uses `node:http` or the runtime's native fetch as
 before.
+
+An experimental `undici.request` + `body.bytes()` fast path (similar to Hive Gateway subgraph fetch)
+is available when `WHATWG_NODE_UNDICI_BUFFERED=1` is set. On loopback benchmarks the default
+`dispatch` + streaming `PonyfillResponse` path is faster for typical JSON at high concurrency; keep
+the buffered mode opt-in until it wins on real workloads.
