@@ -26,10 +26,7 @@ export function attachBufferedBodyOnEnd(
     if (chunks.length === 0) {
       return;
     }
-    const body = response as PonyfillResponse & { bodyUsed?: boolean; _buffer?: Buffer };
-    if (body.bodyUsed) {
-      return;
-    }
-    body._buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+    response._applyTransportBuffer(buffer);
   });
 }

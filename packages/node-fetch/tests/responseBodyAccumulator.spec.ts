@@ -17,7 +17,7 @@ describe('responseBodyAccumulator', () => {
       stream.write(c);
     }
     stream.end();
-    await new Promise<void>(resolve => stream.once('end', () => resolve()));
+    await once(stream, 'end');
     expect(await response.json()).toEqual({ a: 1 });
   });
 });
@@ -27,7 +27,7 @@ describe('fetchPonyfill node:http JSON', () => {
   let url: string;
 
   beforeAll(async () => {
-    server = createServer((req, res) => {
+    server = createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ping: 1 }));
     });
