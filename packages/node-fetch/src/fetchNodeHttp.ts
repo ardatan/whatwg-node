@@ -8,6 +8,10 @@ import { getHttpsCheckServerIdentity } from './checkServerIdentity.js';
 import { PonyfillHeaders } from './Headers.js';
 import { PonyfillRequest, RequestPonyfillInit } from './Request.js';
 import { PonyfillResponse } from './Response.js';
+import {
+  attachBufferedBodyOnEnd,
+  isStreamingResponseContentType,
+} from './responseBodyAccumulator.js';
 import { PonyfillURL } from './URL.js';
 import {
   DEFAULT_ACCEPT_ENCODING,
@@ -325,6 +329,10 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
           url: fetchRequest.url,
           signal,
         });
+        const bodySink = outputStream || nodeResponse;
+        if (bodySink && !isStreamingResponseContentType(nodeResponse.headers['content-type'])) {
+          attachBufferedBodyOnEnd(bodySink, ponyfillResponse);
+        }
         resolve(ponyfillResponse);
       });
 

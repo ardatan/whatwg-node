@@ -434,6 +434,17 @@ export class PonyfillBody<TJSON = any> implements Body {
     if (this._json) {
       return fakePromise(this._json);
     }
+    if (this._buffer) {
+      try {
+        this._json = JSON.parse(this._buffer.toString('utf8'));
+      } catch (e) {
+        if (e instanceof SyntaxError) {
+          e.message += `, buffer is not valid JSON`;
+        }
+        throw e;
+      }
+      return fakePromise(this._json);
+    }
     return this.text().then(text => {
       try {
         this._json = JSON.parse(text);
