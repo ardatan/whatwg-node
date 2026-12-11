@@ -63,7 +63,7 @@
     "cookie": "2.0.2",
     "deno": "2.9.6",
     "eslint": "10.16.0",
-    "eslint-config-prettier": "10.1.9",
+    "eslint-config-prettier": "10.2.0",
     "eslint-config-standard": "17.1.0",
     "eslint-plugin-import": "2.32.0",
     "eslint-plugin-n": "18.6.0",
@@ -103,7 +103,7 @@
     "tar": "8.1.5",
     "tmp": "0.2.7",
     "undici": "8.14.1",
-    "vite": "8.4.1"
+    "vite": "8.4.2"
   },
   "allowScripts": {
     "bun@1.4.0": true,
