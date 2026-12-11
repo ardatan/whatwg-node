@@ -25,6 +25,20 @@ describe('lazyPipeThrough', () => {
     await reader.return();
   });
 
+  it('can start piping on the next event-loop turn for background drain', async () => {
+    const src = new PassThrough();
+    const dest = new PassThrough();
+    let piped = false;
+    src.pipe = ((...args: Parameters<PassThrough['pipe']>) => {
+      piped = true;
+      return PassThrough.prototype.pipe.apply(src, args);
+    }) as typeof src.pipe;
+    lazyPipeThrough({ src, dest, backgroundDrain: true });
+    expect(piped).toBe(false);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(piped).toBe(true);
+  });
+
   it('aborts the source before piping when the signal is already aborted', async () => {
     const src = new PassThrough();
     const dest = new PassThrough();

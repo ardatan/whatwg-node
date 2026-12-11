@@ -82,12 +82,12 @@ jobs:
       - name: Start server
         working-directory: ./benchmarks/node-fetch
         run: npm run start:server &
-      - name: Wait for server
-        run: curl --retry 5 --retry-delay 1 --retry-connrefused http://localhost:50001
-      - name: Benchmark
+      - name: Wait for httpbin
+        run: curl --retry 10 --retry-delay 1 --retry-connrefused http://localhost:50000/status/200
+      - name: Benchmark vs master (+10% regression gate)
         env:
           SCENARIO: ${{ matrix.scenario }}
           GITHUB_PR: ${{ github.event.number }}
           GITHUB_SHA: ${{ github.sha }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: k6 run ./benchmarks/node-fetch/k6.js
+        run: bash benchmarks/node-fetch/run-with-master-baseline.sh

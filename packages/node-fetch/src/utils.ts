@@ -138,12 +138,15 @@ export function lazyPipeThrough({
   signal,
   onError,
   onStart,
+  backgroundDrain = false,
 }: {
   src: Readable;
   dest: Writable & Readable;
   signal?: AbortSignal | undefined;
   onError?: ((e: Error) => void) | undefined;
   onStart?: (() => void) | undefined;
+  /** Start piping on the next event-loop turn when the body may stay unread (keep-alive). */
+  backgroundDrain?: boolean | undefined;
 }) {
   let piped = false;
   const startPipe = () => {
@@ -154,6 +157,10 @@ export function lazyPipeThrough({
     onStart?.();
     pipeThrough({ src, dest, onError });
   };
+
+  if (backgroundDrain) {
+    setImmediate(startPipe);
+  }
 
   if (signal) {
     attachAbortSignalToReadable(src, signal);
