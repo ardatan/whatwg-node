@@ -108,6 +108,82 @@ export function pipeThrough({
   src.pipe(dest, { end: true /* already default */ });
 }
 
+function attachAbortSignalToReadable(src: Readable, signal: AbortSignal) {
+  const srcRef = new WeakRef(src);
+  const signalRef = new WeakRef(signal);
+  function cleanup() {
+    signalRef.deref()?.removeEventListener('abort', onAbort);
+    srcRef.deref()?.removeListener('end', cleanup);
+    srcRef.deref()?.removeListener('error', cleanup);
+    srcRef.deref()?.removeListener('close', cleanup);
+  }
+  function onAbort() {
+    srcRef.deref()?.destroy(new AbortError());
+    cleanup();
+  }
+  signal.addEventListener('abort', onAbort, { once: true });
+  src.once('end', cleanup);
+  src.once('error', cleanup);
+  src.once('close', cleanup);
+}
+
+/**
+ * Like {@link pipeThrough}, but defers `src.pipe(dest)` until the response body
+ * is actually read (first consumer listener or `_read`). Avoids eager buffering
+ * when callers only need status/headers. Abort still applies immediately on `src`.
+ */
+export function lazyPipeThrough({
+  src,
+  dest,
+  signal,
+  onError,
+  onStart,
+}: {
+  src: Readable;
+  dest: Writable & Readable;
+  signal?: AbortSignal | undefined;
+  onError?: ((e: Error) => void) | undefined;
+  onStart?: (() => void) | undefined;
+}) {
+  let piped = false;
+  const startPipe = () => {
+    if (piped) {
+      return;
+    }
+    piped = true;
+    onStart?.();
+    pipeThrough({ src, dest, onError });
+  };
+
+  if (signal) {
+    attachAbortSignalToReadable(src, signal);
+  }
+
+  const onNewListener = (event: string | symbol) => {
+    if (event === 'data' || event === 'readable' || event === 'pipe') {
+      startPipe();
+      dest.off('newListener', onNewListener);
+    }
+  };
+  dest.on('newListener', onNewListener);
+
+  if (typeof dest.iterator === 'function') {
+    const underlyingIterator = dest.iterator.bind(dest);
+    dest.iterator = (...args: Parameters<typeof dest.iterator>) => {
+      startPipe();
+      return underlyingIterator(...args);
+    };
+  }
+
+  const underlyingAsyncIterator = dest[Symbol.asyncIterator]?.bind(dest);
+  if (underlyingAsyncIterator) {
+    dest[Symbol.asyncIterator] = (...args: unknown[]) => {
+      startPipe();
+      return underlyingAsyncIterator(...args);
+    };
+  }
+}
+
 export function endStream(stream: { end: (...args: any[]) => void }) {
   // Avoid arguments adaptor trampoline https://v8.dev/blog/adaptor-frame
   return stream.end(null, null, null);

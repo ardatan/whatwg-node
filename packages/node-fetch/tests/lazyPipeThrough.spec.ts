@@ -1,0 +1,42 @@
+import { PassThrough, Readable } from 'node:stream';
+import { describe, expect, it } from '@jest/globals';
+import { lazyPipeThrough } from '../src/utils.js';
+
+describe('lazyPipeThrough', () => {
+  it('does not pipe until the body consumer attaches', async () => {
+    const src = Readable.from(['a', 'b', 'c']);
+    const dest = new PassThrough();
+    let piped = false;
+    src.pipe = ((...args: Parameters<Readable['pipe']>) => {
+      piped = true;
+      return Readable.prototype.pipe.apply(src, args);
+    }) as typeof src.pipe;
+
+    lazyPipeThrough({ src, dest });
+
+    await new Promise(resolve => setImmediate(resolve));
+    expect(piped).toBe(false);
+
+    const reader = dest.iterator();
+    const first = await reader.next();
+    expect(piped).toBe(true);
+    expect(first.done).toBe(false);
+    expect(first.value?.toString()).toContain('a');
+    await reader.return();
+  });
+
+  it('aborts the source before piping when the signal is already aborted', async () => {
+    const src = new PassThrough();
+    const dest = new PassThrough();
+    const controller = new AbortController();
+    const errors: Error[] = [];
+    src.on('error', err => errors.push(err));
+
+    lazyPipeThrough({ src, dest, signal: controller.signal });
+    controller.abort();
+
+    await new Promise(resolve => setImmediate(resolve));
+    expect(src.destroyed).toBe(true);
+    expect(errors[0]?.name).toBe('AbortError');
+  });
+});
