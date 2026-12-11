@@ -17,16 +17,17 @@ const masterP95 = Number(__ENV.MASTER_HTTP_REQ_DURATION_P95);
 const regressionThreshold =
   Number.isFinite(masterP95) && masterP95 > 0 ? masterP95 * 1.1 : undefined;
 
+/** @type{Record<string, string[]>} */
+const thresholds = {
+  active_handles: ['max<250'], // active handles must be below 250
+};
+if (regressionThreshold != null) {
+  thresholds.http_req_duration = [`p(95)<${regressionThreshold}`];
+}
+
 /** @type{import('k6/options').Options} */
 export const options = {
-  thresholds: {
-    active_handles: ['max<250'], // active handles must be below 250
-    ...(regressionThreshold != null
-      ? {
-          http_req_duration: [`p(95)<${regressionThreshold}`],
-        }
-      : {}),
-  },
+  thresholds,
   scenarios: {
     [scenario]: {
       exec: 'runScenario',
