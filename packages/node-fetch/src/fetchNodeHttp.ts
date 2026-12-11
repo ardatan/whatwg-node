@@ -321,12 +321,15 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
         const trackUnreadBody =
           fetchRequest.method !== 'HEAD' && statusCode !== 204 && statusCode !== 304;
         if (trackUnreadBody) {
-          unreadHttpResponseBodyDrainRegistry.register(ponyfillResponse, nodeResponse);
+          queueMicrotask(() => {
+            unreadHttpResponseBodyDrainRegistry.register(ponyfillResponse, nodeResponse);
+          });
         }
         lazyPipeThrough({
           src: nodeResponse,
           dest: outputStream,
           signal,
+          backgroundDrain: trackUnreadBody,
           onStart: () => {
             if (trackUnreadBody) {
               unreadHttpResponseBodyDrainRegistry.unregister(ponyfillResponse);
