@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http';
 import { request as httpRequest, STATUS_CODES } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { PassThrough, Readable } from 'node:stream';
@@ -14,10 +15,17 @@ import {
   endStream,
   getHeadersObj,
   isNodeReadable,
-  pipeThrough,
+  lazyPipeThrough,
   safeWrite,
   shouldRedirect,
 } from './utils.js';
+
+/** Drain unread HTTP response bodies when a Response is collected before anyone reads it. */
+const unreadHttpResponseBodyDrainRegistry = new FinalizationRegistry<IncomingMessage>(src => {
+  if (typeof src.resume === 'function' && !src.destroyed && !src.readableEnded) {
+    src.resume();
+  }
+});
 
 // https://fetch.spec.whatwg.org/#http-redirect-fetch step 7
 const MAX_REDIRECTS = 20;
@@ -298,21 +306,6 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
 
         outputStream ||= new PassThrough();
 
-        pipeThrough({
-          src: nodeResponse,
-          dest: outputStream,
-          signal,
-          onError: e => {
-            if (!nodeResponse.destroyed) {
-              nodeResponse.destroy(e);
-            }
-            if (!outputStream.destroyed) {
-              outputStream.destroy(e);
-            }
-            reject(e);
-          },
-        });
-
         const statusCode = nodeResponse.statusCode || 200;
         let statusText = nodeResponse.statusMessage || STATUS_CODES[statusCode];
         if (statusText == null) {
@@ -324,6 +317,33 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
           headers: nodeResponse.headers as Record<string, string>,
           url: fetchRequest.url,
           signal,
+        });
+        const trackUnreadBody =
+          fetchRequest.method !== 'HEAD' && statusCode !== 204 && statusCode !== 304;
+        if (trackUnreadBody) {
+          queueMicrotask(() => {
+            unreadHttpResponseBodyDrainRegistry.register(ponyfillResponse, nodeResponse);
+          });
+        }
+        lazyPipeThrough({
+          src: nodeResponse,
+          dest: outputStream,
+          signal,
+          backgroundDrain: trackUnreadBody,
+          onStart: () => {
+            if (trackUnreadBody) {
+              unreadHttpResponseBodyDrainRegistry.unregister(ponyfillResponse);
+            }
+          },
+          onError: e => {
+            if (!nodeResponse.destroyed) {
+              nodeResponse.destroy(e);
+            }
+            if (!outputStream.destroyed) {
+              outputStream.destroy(e);
+            }
+            reject(e);
+          },
         });
         resolve(ponyfillResponse);
       });

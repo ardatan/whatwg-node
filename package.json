@@ -9,6 +9,7 @@
   "packageManager": "npm@12.2.3",
   "scripts": {
     "bench": "vitest bench --project bench",
+    "bench:node-fetch-pipe:compare-master": "node scripts/bench-http-response-pipe-compare.mjs",
     "build": "bob build",
     "ci:lint": "eslint . --output-file eslint_report.json --format json",
     "clean-dist": "rimraf \"dist\" && rimraf \".bob\"",
