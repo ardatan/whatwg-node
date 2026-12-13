@@ -13,8 +13,8 @@
   "devDependencies": {
     "@pulumi/aws": "7.56.0",
     "@pulumi/pulumi": "^3.265.0",
-    "@types/aws-lambda": "8.10.164",
-    "@types/node": "26.6.11",
+    "@types/aws-lambda": "8.10.165",
+    "@types/node": "26.6.12",
     "esbuild": "0.28.2",
     "ts-node": "10.9.2",
     "tsconfig-paths": "4.2.0",
