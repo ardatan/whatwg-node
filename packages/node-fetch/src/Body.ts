@@ -430,8 +430,30 @@ export class PonyfillBody<TJSON = any> implements Body {
 
   _json: TJSON | null = null;
 
+  /**
+   * When the HTTP transport collects the full body while streaming, stash it here so
+   * `.json()` does not need to re-read the PassThrough.
+   */
+  _applyTransportBuffer(buffer: Buffer): void {
+    if (this.bodyUsed || this._buffer != null) {
+      return;
+    }
+    this._buffer = buffer as Buffer<ArrayBuffer>;
+  }
+
   json(): Promise<TJSON> {
     if (this._json) {
+      return fakePromise(this._json);
+    }
+    if (this._buffer) {
+      try {
+        this._json = JSON.parse(this._buffer.toString('utf8')) as TJSON;
+      } catch (e) {
+        if (e instanceof SyntaxError) {
+          e.message += `, buffer is not valid JSON`;
+        }
+        throw e;
+      }
       return fakePromise(this._json);
     }
     return this.text().then(text => {
