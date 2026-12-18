@@ -50,7 +50,7 @@
     "@eslint/js": "10.0.1",
     "@jest/globals": "30.4.1",
     "@theguild/prettier-config": "3.0.1",
-    "@types/deno": "2.7.0",
+    "@types/deno": "2.7.1",
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
@@ -76,10 +76,10 @@
     "lodash": "4.18.1",
     "patch-package": "8.0.1",
     "prettier": "3.10.3",
-    "puppeteer": "26.1.0",
+    "puppeteer": "26.2.0",
     "qs": "6.17.2",
     "rimraf": "6.1.5",
-    "tar": "8.1.8",
+    "tar": "8.1.9",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "undici": "8.14.1",
     "vite-tsconfig-paths": "6.1.1",
@@ -89,7 +89,7 @@
     "@pulumi/pulumi": "3.280.0",
     "cookie": "2.0.2",
     "esbuild": "0.28.2",
-    "glob": "15.0.3",
+    "glob": "15.0.5",
     "lodash": "4.18.1",
     "miniflare": {
       "undici": "8.14.1",
@@ -100,10 +100,10 @@
     },
     "qs": "6.17.2",
     "sharp": "0.35.6",
-    "tar": "8.1.8",
+    "tar": "8.1.9",
     "tmp": "0.2.7",
     "undici": "8.14.1",
-    "vite": "8.4.2"
+    "vite": "8.4.4"
   },
   "allowScripts": {
     "bun@1.4.0": true,
