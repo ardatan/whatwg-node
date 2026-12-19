@@ -13,11 +13,21 @@ if (!scenario) {
 const warmupIterations = 200;
 const activeHandlesSampleDelay = '5s';
 
+const masterP95 = Number(__ENV.MASTER_HTTP_REQ_DURATION_P95);
+const regressionThreshold =
+  Number.isFinite(masterP95) && masterP95 > 0 ? masterP95 * 1.1 : undefined;
+
+/** @type{Record<string, string[]>} */
+const thresholds = {
+  active_handles: ['max<250'], // active handles must be below 250
+};
+if (regressionThreshold != null) {
+  thresholds.http_req_duration = [`p(95)<${regressionThreshold}`];
+}
+
 /** @type{import('k6/options').Options} */
 export const options = {
-  thresholds: {
-    active_handles: ['max<250'], // active handles must be below 250
-  },
+  thresholds,
   scenarios: {
     [scenario]: {
       exec: 'runScenario',
@@ -75,6 +85,42 @@ export function handleSummary(data) {
       },
       renderMessage({ passes, checks, thresholds }) {
         const result = [];
+
+        if (__ENV.MASTER_COMPARISON_TABLE === 'yes') {
+          const masterP95 = __ENV.MASTER_HTTP_REQ_DURATION_P95;
+          const masterAvg = __ENV.MASTER_HTTP_REQ_DURATION_AVG;
+          const masterRps = __ENV.MASTER_HTTP_REQS_RATE;
+          const prP95 = data.metrics?.http_req_duration?.values?.['p(95)'];
+          const prAvg = data.metrics?.http_req_duration?.values?.avg;
+          const prRps = data.metrics?.http_reqs?.values?.rate;
+          const maxP95 = masterP95 != null ? (Number(masterP95) * 1.1).toFixed(2) : null;
+          result.push('| | master | PR | Δ vs master |');
+          result.push('| --- | ---: | ---: | ---: |');
+          if (masterP95 != null && prP95 != null) {
+            const delta = ((prP95 / Number(masterP95) - 1) * 100).toFixed(1);
+            result.push(
+              `| p(95) (ms) | ${Number(masterP95).toFixed(2)} | ${prP95.toFixed(2)} | ${delta}% |`,
+            );
+          }
+          if (masterAvg != null && prAvg != null) {
+            const delta = ((prAvg / Number(masterAvg) - 1) * 100).toFixed(1);
+            result.push(
+              `| avg (ms) | ${Number(masterAvg).toFixed(2)} | ${prAvg.toFixed(2)} | ${delta}% |`,
+            );
+          }
+          if (masterRps != null && prRps != null) {
+            const delta = ((prRps / Number(masterRps) - 1) * 100).toFixed(1);
+            result.push(
+              `| req/s | ${Number(masterRps).toFixed(2)} | ${prRps.toFixed(2)} | ${delta}% |`,
+            );
+          }
+          if (maxP95 != null) {
+            result.push('');
+            result.push(
+              `Regression gate: PR p(95) must stay within **+10%** of master (≤ ${maxP95} ms).`,
+            );
+          }
+        }
 
         if (thresholds.failures) {
           result.push(`**Performance regression detected**`);
