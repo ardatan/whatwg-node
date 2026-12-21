@@ -10,6 +10,73 @@ export async function getCommitId() {
   return (process.env.COMMIT_ID || stdout).toString().trim();
 }
 
+function sleep(ms: number) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function isCloudflareWorkersDevScriptMissing(responseText: string) {
+  try {
+    const json = JSON.parse(responseText) as {
+      cloudflare_error?: boolean;
+      error_code?: number;
+      error_name?: string;
+    };
+    return (
+      json.cloudflare_error === true &&
+      (json.error_code === 1042 || json.error_name === 'workers_dev_script_not_found')
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function fetchDeployedJson(
+  endpoint: string,
+  init: RequestInit,
+  retries = 5,
+  timeout = 2000,
+): Promise<{ response: Response; json: any }> {
+  let lastResponseText: string | undefined;
+
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    const response = await fetch(endpoint, init);
+    const text = await response.text();
+    lastResponseText = text;
+
+    console.log(`ℹ️ Received for ${endpoint}: ${text}`);
+
+    if (isCloudflareWorkersDevScriptMissing(text)) {
+      console.warn(
+        `ℹ️ Cloudflare workers.dev has not propagated ${endpoint} yet (attempt ${attempt}/${retries}), waiting ${timeout}ms...`,
+      );
+      if (attempt < retries) {
+        await sleep(timeout);
+      }
+      continue;
+    }
+
+    const contentType = response.headers.get('Content-Type');
+    if (contentType == null || !contentType.startsWith('application/json')) {
+      throw new Error(
+        `⚠️ Expected Response's Content-Type to be 'application/json', but received ${contentType} for ${response.url}`,
+      );
+    }
+
+    let json: any;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error(`⚠️ Failed to parse JSON; ${text}`);
+    }
+
+    return { response, json };
+  }
+
+  throw new Error(
+    `⚠️ Cloudflare workers.dev script was not found for ${endpoint} after ${retries} attempts. Last response: ${lastResponseText}`,
+  );
+}
+
 export async function waitForEndpoint(
   endpoint: string,
   retries: number,
@@ -32,6 +99,10 @@ export async function waitForEndpoint(
         throw new Error(`⚠️ Endpoint not ready yet, status code is ${r.status} ${r.statusText}`);
       }
 
+      if (isCloudflareWorkersDevScriptMissing(lastResponseText)) {
+        throw new Error(`⚠️ Endpoint not ready yet, Cloudflare workers.dev script was not found`);
+      }
+
       if (lastResponseText.includes('Vercel')) {
         throw new Error(`⚠️ Endpoint not ready yet, response text includes "Vercel"`);
       }
@@ -48,7 +119,7 @@ export async function waitForEndpoint(
         e.message,
       );
 
-      await new Promise(resolve => setTimeout(resolve, timeout));
+      await sleep(timeout);
     }
   }
 
@@ -67,30 +138,12 @@ export function env(name: string): string {
 }
 
 export async function assertGET(endpoint: string) {
-  const response = await fetch(endpoint, {
+  const { response, json } = await fetchDeployedJson(endpoint, {
     method: 'GET',
     headers: {
       accept: 'application/json',
     },
   });
-
-  const text = await response.text();
-
-  console.log(`ℹ️ Received for ${endpoint}: ${text}`);
-
-  const contentType = response.headers.get('Content-Type');
-  if (contentType == null || !contentType.startsWith('application/json')) {
-    throw new Error(
-      `⚠️ Expected Response's Content-Type to be 'application/json', but received ${contentType} for ${response.url}`,
-    );
-  }
-
-  let json: any;
-  try {
-    json = JSON.parse(text);
-  } catch (e) {
-    throw new Error(`⚠️ Failed to parse JSON; ${text}`);
-  }
 
   if (json.method !== 'GET') {
     throw new Error(`⚠️ Expected 'GET', but received ${json.method} for ${response.url}`);
@@ -109,7 +162,7 @@ export async function assertGET(endpoint: string) {
 }
 
 export async function assertPOST(endpoint: string) {
-  const response = await fetch(endpoint, {
+  const { response, json } = await fetchDeployedJson(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -119,24 +172,6 @@ export async function assertPOST(endpoint: string) {
       name: 'pulumi',
     }),
   });
-
-  const text = await response.text();
-
-  console.log(`ℹ️ Received for ${endpoint}: ${text}`);
-
-  const contentType = response.headers.get('Content-Type');
-  if (contentType == null || !contentType.startsWith('application/json')) {
-    throw new Error(
-      `⚠️ Expected 'application/json', but received ${contentType} for ${response.url}`,
-    );
-  }
-
-  let json: any;
-  try {
-    json = JSON.parse(text);
-  } catch (e) {
-    throw new Error(`⚠️ Failed to parse JSON; ${text}`);
-  }
 
   if (json.method !== 'POST') {
     throw new Error(`⚠️ Expected 'POST', but received ${json.method} for ${response.url}`);
