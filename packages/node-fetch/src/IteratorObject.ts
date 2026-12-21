@@ -23,8 +23,25 @@ function assertIteratorResult(step: unknown): asserts step is IteratorResult<unk
   }
 }
 
+function invokeIteratorReturn(
+  iterator: Iterator<unknown>,
+  value?: unknown,
+): IteratorResult<unknown> | undefined {
+  const returnMethod = iterator.return as unknown;
+  if (returnMethod == null) {
+    return undefined;
+  }
+  if (typeof returnMethod !== 'function') {
+    throw new TypeError('Iterator return method is not callable');
+  }
+  const result = returnMethod.call(iterator, value);
+  assertIteratorResult(result);
+  return result;
+}
+
 function normalizeIteratorCount(count: number, method: string): number {
-  const numericCount = Number(count);
+  // Unary plus matches ToNumber: bigints throw, numeric strings still coerce.
+  const numericCount = +(count as unknown as number);
   if (Number.isNaN(numericCount)) {
     throw new RangeError(`Iterator.prototype.${method} count must not be NaN`);
   }
@@ -70,13 +87,13 @@ function createClosableIterator<T>(
         running = true;
         closed = true;
         try {
-          const iteratorReturn = iterator?.return;
-          if (typeof iteratorReturn === 'function') {
-            return iteratorReturn.call(iterator, value) as IteratorResult<T>;
-          }
-          const sourceReturn = source.return;
-          if (typeof sourceReturn === 'function') {
-            sourceReturn.call(source);
+          if (iterator) {
+            const result = invokeIteratorReturn(iterator, value);
+            if (result) {
+              return result as IteratorResult<T>;
+            }
+          } else {
+            invokeIteratorReturn(source);
           }
         } finally {
           running = false;
@@ -141,6 +158,11 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
     callbackfn: (previousValue: U, currentValue: T, currentIndex: number) => U,
     initialValue?: U,
   ) {
+    if (typeof callbackfn !== 'function') {
+      this.closeIteratorPreserving(
+        new TypeError('Iterator.prototype.reduce callback must be a function'),
+      );
+    }
     let index = 0;
     let accumulator: U;
     if (arguments.length < 2) {
@@ -178,10 +200,7 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
     return new PonyfillIteratorObject(
       createClosableIterator(source, function* () {
         if (integerLimit === 0) {
-          const sourceReturn = source.return;
-          if (typeof sourceReturn === 'function') {
-            sourceReturn.call(source);
-          }
+          invokeIteratorReturn(source);
           return undefined;
         }
         let index = 0;
@@ -344,10 +363,7 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
           running = true;
           finished = true;
           try {
-            const sourceReturn = source.return;
-            if (typeof sourceReturn === 'function') {
-              sourceReturn.call(source);
-            }
+            invokeIteratorReturn(source);
           } finally {
             running = false;
           }
@@ -440,10 +456,7 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
   }
 
   private closeIterator(): void {
-    const returnMethod = this.iterableIterator.return;
-    if (typeof returnMethod === 'function') {
-      returnMethod.call(this.iterableIterator);
-    }
+    invokeIteratorReturn(this.iterableIterator);
   }
 
   private closeIteratorPreserving(error: unknown): never {
@@ -464,9 +477,9 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
   }
 
   return(value?: unknown): IteratorResult<T, undefined> {
-    const returnMethod = this.iterableIterator.return;
-    if (typeof returnMethod === 'function') {
-      return returnMethod.call(this.iterableIterator, value) as IteratorResult<T, undefined>;
+    const result = invokeIteratorReturn(this.iterableIterator, value);
+    if (result) {
+      return result as IteratorResult<T, undefined>;
     }
     return { done: true, value: undefined };
   }

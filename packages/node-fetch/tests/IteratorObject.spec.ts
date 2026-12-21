@@ -445,4 +445,61 @@ describe('IteratorObject', () => {
     expect(reads).toBe(1);
     expect(closed).toBe(1);
   });
+
+  it('rejects bigint take and drop counts', () => {
+    expect(() => iteratorFrom([1, 2]).take(1n as unknown as number)).toThrow(TypeError);
+    expect(() => iteratorFrom([1, 2]).drop(1n as unknown as number)).toThrow(TypeError);
+  });
+
+  it('rejects a non-callable reducer before consuming a singleton iterator', () => {
+    let pulls = 0;
+    const source: IterableIterator<number> = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        pulls++;
+        return { done: false, value: 1 };
+      },
+    };
+    expect(() =>
+      new PonyfillIteratorObject(source, 'IteratorObject').reduce(
+        null as unknown as (previous: number, value: number) => number,
+      ),
+    ).toThrow(TypeError);
+    expect(pulls).toBe(0);
+  });
+
+  it('rejects a present non-callable return method and a primitive close result', () => {
+    const nonCallable = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        return { done: false, value: 1 };
+      },
+      return: 1,
+    } as unknown as IterableIterator<number>;
+    expect(() => new PonyfillIteratorObject(nonCallable, 'IteratorObject').includes(1)).toThrow(
+      TypeError,
+    );
+
+    const primitiveClose = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        return { done: false, value: 1 };
+      },
+      return() {
+        return 1 as unknown as IteratorResult<number>;
+      },
+    } as IterableIterator<number>;
+    expect(() => new PonyfillIteratorObject(primitiveClose, 'IteratorObject').includes(1)).toThrow(
+      TypeError,
+    );
+    expect(() =>
+      new PonyfillIteratorObject(primitiveClose, 'IteratorObject').chunks(1).return?.(),
+    ).toThrow(TypeError);
+  });
 });
