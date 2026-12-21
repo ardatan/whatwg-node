@@ -48,7 +48,7 @@ export class PonyfillFormData implements FormData {
   }
 
   [Symbol.iterator](): FormDataIterator<[string, FormDataEntryValue]> {
-    return this._entries();
+    return this.entries();
   }
 
   *_entries(): FormDataIterator<[string, FormDataEntryValue]> {

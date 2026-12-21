@@ -45,6 +45,58 @@ describe('IteratorObject', () => {
       expect(() => iteratorFrom([1, 2]).chunks(-1)).toThrow(RangeError);
       expect(() => iteratorFrom([1, 2]).chunks(2 ** 32)).toThrow(RangeError);
     });
+
+    it('closes the source when iteration stops early', () => {
+      let closed = false;
+      function* source() {
+        try {
+          yield 1;
+          yield 2;
+          yield 3;
+        } finally {
+          closed = true;
+        }
+      }
+      const chunks = new PonyfillIteratorObject(source(), 'IteratorObject').chunks(2);
+      expect(chunks.next().value).toEqual([1, 2]);
+      chunks.return?.();
+      expect(closed).toBe(true);
+    });
+
+    it('closes the source when disposed before the first chunk', () => {
+      let closed = false;
+      const source: IterableIterator<number> = {
+        [Symbol.iterator]() {
+          return this;
+        },
+        next() {
+          return { done: false, value: 1 };
+        },
+        return() {
+          closed = true;
+          return { done: true, value: undefined };
+        },
+      };
+      new PonyfillIteratorObject(source, 'IteratorObject').chunks(2).return?.();
+      expect(closed).toBe(true);
+    });
+
+    it('keeps the validation error when closing the source throws', () => {
+      const source: IterableIterator<number> = {
+        [Symbol.iterator]() {
+          return this;
+        },
+        next() {
+          return { done: true, value: undefined };
+        },
+        return() {
+          throw new Error('close failed');
+        },
+      };
+      expect(() => new PonyfillIteratorObject(source, 'IteratorObject').chunks(0)).toThrow(
+        RangeError,
+      );
+    });
   });
 
   describe('join', () => {
@@ -64,6 +116,11 @@ describe('IteratorObject', () => {
 
     it('returns an empty string for an empty iterator', () => {
       expect(iteratorFrom<string>([]).join()).toBe('');
+    });
+
+    it('throws when a value or separator cannot be converted with ToString', () => {
+      expect(() => iteratorFrom([Symbol('x')] as unknown as string[]).join()).toThrow(TypeError);
+      expect(() => iteratorFrom(['a']).join(Symbol('sep') as unknown as string)).toThrow(TypeError);
     });
   });
 
@@ -88,6 +145,27 @@ describe('IteratorObject', () => {
       expect(() => iteratorFrom([1]).includes(1, 1.5)).toThrow(TypeError);
       expect(() => iteratorFrom([1]).includes(1, -1)).toThrow(RangeError);
     });
+
+    it('closes the source once after a match', () => {
+      let closes = 0;
+      const source: IterableIterator<number> = {
+        [Symbol.iterator]() {
+          return this;
+        },
+        next() {
+          return { done: false, value: 1 };
+        },
+        return() {
+          closes++;
+          if (closes > 1) {
+            throw new Error('closed twice');
+          }
+          return { done: true, value: undefined };
+        },
+      };
+      expect(new PonyfillIteratorObject(source, 'IteratorObject').includes(1)).toBe(true);
+      expect(closes).toBe(1);
+    });
   });
 
   it('exposes the new helpers on Headers and FormData iterators', () => {
@@ -111,5 +189,18 @@ describe('IteratorObject', () => {
     formData.append('second', 'b');
     expect(formData.keys().join('|')).toBe('first|second');
     expect(formData.values().includes('b')).toBe(true);
+    expect(
+      (formData[Symbol.iterator]() as PonyfillIteratorObject<[string, FormDataEntryValue]>).join(
+        '|',
+      ),
+    ).toBe('first,a|second,b');
+  });
+
+  it('keeps the new helpers available after map', () => {
+    expect(
+      iteratorFrom(['a', 'b', 'c'])
+        .map(value => value)
+        .join('|'),
+    ).toBe('a|b|c');
   });
 });

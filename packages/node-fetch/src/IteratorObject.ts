@@ -12,6 +12,42 @@ function isSameValueZero<T>(left: T, right: T): boolean {
   );
 }
 
+function toStringCompat(value: unknown): string {
+  // ToString, unlike String(), throws on symbols.
+  return `${value as string | number | bigint | boolean | object}`;
+}
+
+function createClosableIterator<T>(
+  source: Iterator<unknown>,
+  start: () => Iterator<T>,
+): IterableIterator<T> {
+  let iterator: Iterator<T> | undefined;
+  let closed = false;
+
+  return {
+    [Symbol.iterator]() {
+      return this;
+    },
+    next(...args: [] | [unknown]) {
+      if (closed) {
+        return { done: true, value: undefined };
+      }
+      iterator ??= start();
+      return iterator.next(...args) as IteratorResult<T>;
+    },
+    return(value?: unknown) {
+      if (!closed) {
+        closed = true;
+        if (iterator?.return) {
+          return iterator.return(value) as IteratorResult<T>;
+        }
+        source.return?.();
+      }
+      return { done: true, value: undefined as T };
+    },
+  };
+}
+
 export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, unknown> {
   [Symbol.toStringTag] = 'IteratorObject';
   constructor(
@@ -21,22 +57,34 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
     this[Symbol.toStringTag] = className;
   }
 
-  *map<U>(callbackfn: (value: T, index: number) => U) {
-    let index = 0;
-    for (const value of this.iterableIterator) {
-      yield callbackfn(value, index++);
-    }
-    return undefined;
+  map<U>(callbackfn: (value: T, index: number) => U): IteratorObject<U, undefined, unknown> {
+    const source = this.iterableIterator;
+    return new PonyfillIteratorObject(
+      createClosableIterator(source, function* () {
+        let index = 0;
+        for (const value of source) {
+          yield callbackfn(value, index++);
+        }
+        return undefined;
+      }),
+      this[Symbol.toStringTag],
+    );
   }
 
-  *filter(callbackfn: (value: T, index: number) => boolean) {
-    let index = 0;
-    for (const value of this.iterableIterator) {
-      if (callbackfn(value, index++)) {
-        yield value;
-      }
-    }
-    return undefined;
+  filter(callbackfn: (value: T, index: number) => boolean): IteratorObject<T, undefined, unknown> {
+    const source = this.iterableIterator;
+    return new PonyfillIteratorObject(
+      createClosableIterator(source, function* () {
+        let index = 0;
+        for (const value of source) {
+          if (callbackfn(value, index++)) {
+            yield value;
+          }
+        }
+        return undefined;
+      }),
+      this[Symbol.toStringTag],
+    );
   }
 
   reduce<U>(
@@ -58,51 +106,69 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
     }
   }
 
-  *take(limit: number) {
-    let index = 0;
-    for (const value of this.iterableIterator) {
-      if (index >= limit) {
-        break;
-      }
-      yield value;
-      index++;
-    }
-    return undefined;
+  take(limit: number): IteratorObject<T, undefined, unknown> {
+    const source = this.iterableIterator;
+    return new PonyfillIteratorObject(
+      createClosableIterator(source, function* () {
+        let index = 0;
+        for (const value of source) {
+          if (index >= limit) {
+            break;
+          }
+          yield value;
+          index++;
+        }
+        return undefined;
+      }),
+      this[Symbol.toStringTag],
+    );
   }
 
-  *drop(count: number): IteratorObject<T, undefined, unknown> {
-    let index = 0;
-    for (const value of this.iterableIterator) {
-      if (index >= count) {
-        yield value;
-      }
-      index++;
-    }
-    return undefined;
+  drop(count: number): IteratorObject<T, undefined, unknown> {
+    const source = this.iterableIterator;
+    return new PonyfillIteratorObject(
+      createClosableIterator(source, function* () {
+        let index = 0;
+        for (const value of source) {
+          if (index >= count) {
+            yield value;
+          }
+          index++;
+        }
+        return undefined;
+      }),
+      this[Symbol.toStringTag],
+    );
   }
 
-  *flatMap<U>(
+  flatMap<U>(
     callback: (
       value: T,
       index: number,
     ) => Iterator<U, unknown, undefined> | Iterable<U, unknown, undefined>,
   ): IteratorObject<U, undefined, unknown> {
-    let index = 0;
-    for (const value of this.iterableIterator) {
-      const iteratorOrIterable = callback(value, index++);
-      if (isIterable(iteratorOrIterable)) {
-        for (const innerValue of iteratorOrIterable) {
-          yield innerValue;
+    const source = this.iterableIterator;
+    return new PonyfillIteratorObject(
+      createClosableIterator(source, function* () {
+        let index = 0;
+        for (const value of source) {
+          const iteratorOrIterable = callback(value, index++);
+          if (isIterable(iteratorOrIterable)) {
+            for (const innerValue of iteratorOrIterable) {
+              yield innerValue;
+            }
+          } else {
+            for (const innerValue of {
+              [Symbol.iterator]: () => iteratorOrIterable,
+            }) {
+              yield innerValue;
+            }
+          }
         }
-      } else {
-        for (const innerValue of {
-          [Symbol.iterator]: () => iteratorOrIterable,
-        }) {
-          yield innerValue;
-        }
-      }
-    }
-    return undefined;
+        return undefined;
+      }),
+      this[Symbol.toStringTag],
+    );
   }
 
   some(predicate: (value: T, index: number) => unknown): boolean {
@@ -141,57 +207,84 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
 
   chunks(chunkSize: number): IteratorObject<T[], undefined, unknown> {
     if (!Number.isInteger(chunkSize)) {
-      this.closeIterator();
-      throw new TypeError('Iterator.prototype.chunks chunkSize must be an integer');
+      this.closeIteratorPreserving(
+        new TypeError('Iterator.prototype.chunks chunkSize must be an integer'),
+      );
     }
     if (chunkSize < 1 || chunkSize > 2 ** 32 - 1) {
-      this.closeIterator();
-      throw new RangeError('Iterator.prototype.chunks chunkSize is out of range');
+      this.closeIteratorPreserving(
+        new RangeError('Iterator.prototype.chunks chunkSize is out of range'),
+      );
     }
-    const iterableIterator = this.iterableIterator;
-    function* chunkIterator(): Generator<T[], undefined, unknown> {
-      let buffer: T[] = [];
-      for (const value of iterableIterator) {
-        buffer.push(value);
-        if (buffer.length === chunkSize) {
-          yield buffer;
-          buffer = [];
+
+    const source = this.iterableIterator;
+    let finished = false;
+    const chunkIterator: IterableIterator<T[]> = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        if (finished) {
+          return { done: true, value: undefined };
         }
-      }
-      if (buffer.length > 0) {
-        yield buffer;
-      }
-      return undefined;
-    }
-    return new PonyfillIteratorObject(chunkIterator(), this[Symbol.toStringTag]);
+        const buffer: T[] = [];
+        while (buffer.length < chunkSize) {
+          const step = source.next();
+          if (step.done) {
+            finished = true;
+            if (buffer.length === 0) {
+              return { done: true, value: undefined };
+            }
+            return { done: false, value: buffer };
+          }
+          buffer.push(step.value);
+        }
+        return { done: false, value: buffer };
+      },
+      return() {
+        if (!finished) {
+          finished = true;
+          source.return?.();
+        }
+        return { done: true, value: undefined };
+      },
+    };
+
+    return new PonyfillIteratorObject(chunkIterator, this[Symbol.toStringTag]);
   }
 
   join(separator?: string): string {
     let sep: string;
-    try {
-      sep = separator === undefined ? ',' : String(separator);
-    } catch (error) {
-      this.closeIterator();
-      throw error;
+    if (separator === undefined) {
+      sep = ',';
+    } else {
+      try {
+        sep = toStringCompat(separator);
+      } catch (error) {
+        this.closeIteratorPreserving(error);
+      }
     }
+
     let result = '';
     let first = true;
-    for (const value of this.iterableIterator) {
+    while (true) {
+      const step = this.iterableIterator.next();
+      if (step.done) {
+        return result;
+      }
       if (first) {
         first = false;
       } else {
         result += sep;
       }
-      if (value != null) {
+      if (step.value != null) {
         try {
-          result += String(value);
+          result += toStringCompat(step.value);
         } catch (error) {
-          this.closeIterator();
-          throw error;
+          this.closeIteratorPreserving(error);
         }
       }
     }
-    return result;
   }
 
   includes(searchElement: T, skippedElements?: number): boolean {
@@ -202,43 +295,66 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
         skippedElements !== -Infinity &&
         !Number.isInteger(skippedElements)
       ) {
-        this.closeIterator();
-        throw new TypeError('Iterator.prototype.includes skippedElements must be an integer');
+        this.closeIteratorPreserving(
+          new TypeError('Iterator.prototype.includes skippedElements must be an integer'),
+        );
       }
       if (skippedElements < 0) {
-        this.closeIterator();
-        throw new RangeError('Iterator.prototype.includes skippedElements must be non-negative');
+        this.closeIteratorPreserving(
+          new RangeError('Iterator.prototype.includes skippedElements must be non-negative'),
+        );
       }
       if (Number.isFinite(skippedElements) && skippedElements > Number.MAX_SAFE_INTEGER) {
-        this.closeIterator();
-        throw new RangeError('Iterator.prototype.includes skippedElements is out of range');
+        this.closeIteratorPreserving(
+          new RangeError('Iterator.prototype.includes skippedElements is out of range'),
+        );
       }
       toSkip = skippedElements;
     }
+
     let skipped = 0;
-    for (const value of this.iterableIterator) {
+    while (true) {
+      const step = this.iterableIterator.next();
+      if (step.done) {
+        return false;
+      }
       if (skipped < toSkip) {
         skipped++;
         continue;
       }
-      if (isSameValueZero(value, searchElement)) {
+      if (isSameValueZero(step.value, searchElement)) {
         this.closeIterator();
         return true;
       }
     }
-    return false;
   }
 
   private closeIterator(): void {
     this.iterableIterator.return?.();
   }
 
+  private closeIteratorPreserving(error: unknown): never {
+    try {
+      this.closeIterator();
+    } catch {
+      // IteratorClose keeps the original throw completion.
+    }
+    throw error;
+  }
+
   [DisposableSymbols.dispose](): void {
-    this.iterableIterator.return?.();
+    this.return();
   }
 
   next(...[value]: [] | [unknown]): IteratorResult<T, undefined> {
     return this.iterableIterator.next(value);
+  }
+
+  return(value?: unknown): IteratorResult<T, undefined> {
+    if (typeof this.iterableIterator.return === 'function') {
+      return this.iterableIterator.return(value) as IteratorResult<T, undefined>;
+    }
+    return { done: true, value: undefined };
   }
 
   [Symbol.iterator](): URLSearchParamsIterator<T> {
