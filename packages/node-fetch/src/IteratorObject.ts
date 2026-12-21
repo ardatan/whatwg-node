@@ -17,6 +17,24 @@ function toStringCompat(value: unknown): string {
   return `${value as string | number | bigint | boolean | object}`;
 }
 
+function assertIteratorResult(step: unknown): asserts step is IteratorResult<unknown> {
+  if ((typeof step !== 'object' && typeof step !== 'function') || step === null) {
+    throw new TypeError('Iterator result is not an object');
+  }
+}
+
+function normalizeIteratorCount(count: number, method: string): number {
+  const numericCount = Number(count);
+  if (Number.isNaN(numericCount)) {
+    throw new RangeError(`Iterator.prototype.${method} count must not be NaN`);
+  }
+  const integerCount = Math.trunc(numericCount);
+  if (integerCount < 0) {
+    throw new RangeError(`Iterator.prototype.${method} count must be non-negative`);
+  }
+  return integerCount;
+}
+
 function createClosableIterator<T>(
   source: Iterator<unknown>,
   start: () => Iterator<T>,
@@ -52,10 +70,14 @@ function createClosableIterator<T>(
         running = true;
         closed = true;
         try {
-          if (iterator?.return) {
-            return iterator.return(value) as IteratorResult<T>;
+          const iteratorReturn = iterator?.return;
+          if (typeof iteratorReturn === 'function') {
+            return iteratorReturn.call(iterator, value) as IteratorResult<T>;
           }
-          source.return?.();
+          const sourceReturn = source.return;
+          if (typeof sourceReturn === 'function') {
+            sourceReturn.call(source);
+          }
         } finally {
           running = false;
         }
@@ -104,12 +126,34 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
     );
   }
 
+  reduce(callbackfn: (previousValue: T, currentValue: T, currentIndex: number) => T): T;
+  reduce(
+    callbackfn: (previousValue: T, currentValue: T, currentIndex: number) => T,
+    initialValue: T,
+  ): T;
+
+  reduce<U>(
+    callbackfn: (previousValue: U, currentValue: T, currentIndex: number) => U,
+    initialValue: U,
+  ): U;
+
   reduce<U>(
     callbackfn: (previousValue: U, currentValue: T, currentIndex: number) => U,
     initialValue?: U,
   ) {
     let index = 0;
-    let accumulator = initialValue as U;
+    let accumulator: U;
+    if (arguments.length < 2) {
+      const first = this.iterableIterator.next();
+      assertIteratorResult(first);
+      if (first.done) {
+        throw new TypeError('Reduce of an empty iterator with no initial value');
+      }
+      accumulator = first.value as unknown as U;
+      index = 1;
+    } else {
+      accumulator = initialValue as U;
+    }
     for (const value of this.iterableIterator) {
       accumulator = callbackfn(accumulator, value, index++);
     }
@@ -124,17 +168,26 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
   }
 
   take(limit: number): IteratorObject<T, undefined, unknown> {
+    let integerLimit: number;
+    try {
+      integerLimit = normalizeIteratorCount(limit, 'take');
+    } catch (error) {
+      this.closeIteratorPreserving(error);
+    }
     const source = this.iterableIterator;
     return new PonyfillIteratorObject(
       createClosableIterator(source, function* () {
-        if (limit <= 0) {
-          source.return?.();
+        if (integerLimit === 0) {
+          const sourceReturn = source.return;
+          if (typeof sourceReturn === 'function') {
+            sourceReturn.call(source);
+          }
           return undefined;
         }
         let index = 0;
         for (const value of source) {
           yield value;
-          if (++index >= limit) {
+          if (++index >= integerLimit) {
             break;
           }
         }
@@ -145,12 +198,18 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
   }
 
   drop(count: number): IteratorObject<T, undefined, unknown> {
+    let integerCount: number;
+    try {
+      integerCount = normalizeIteratorCount(count, 'drop');
+    } catch (error) {
+      this.closeIteratorPreserving(error);
+    }
     const source = this.iterableIterator;
     return new PonyfillIteratorObject(
       createClosableIterator(source, function* () {
         let index = 0;
         for (const value of source) {
-          if (index >= count) {
+          if (index >= integerCount) {
             yield value;
           }
           index++;
@@ -258,6 +317,7 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
             let step: IteratorResult<T>;
             try {
               step = source.next();
+              assertIteratorResult(step);
               if (step.done) {
                 finished = true;
                 if (buffer.length === 0) {
@@ -284,7 +344,10 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
           running = true;
           finished = true;
           try {
-            source.return?.();
+            const sourceReturn = source.return;
+            if (typeof sourceReturn === 'function') {
+              sourceReturn.call(source);
+            }
           } finally {
             running = false;
           }
@@ -312,6 +375,7 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
     let first = true;
     while (true) {
       const step = this.iterableIterator.next();
+      assertIteratorResult(step);
       if (step.done) {
         return result;
       }
@@ -359,14 +423,16 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
     let skipped = 0;
     while (true) {
       const step = this.iterableIterator.next();
+      assertIteratorResult(step);
       if (step.done) {
         return false;
       }
+      const value = step.value;
       if (skipped < toSkip) {
         skipped++;
         continue;
       }
-      if (isSameValueZero(step.value, searchElement)) {
+      if (isSameValueZero(value, searchElement)) {
         this.closeIterator();
         return true;
       }
@@ -374,7 +440,10 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
   }
 
   private closeIterator(): void {
-    this.iterableIterator.return?.();
+    const returnMethod = this.iterableIterator.return;
+    if (typeof returnMethod === 'function') {
+      returnMethod.call(this.iterableIterator);
+    }
   }
 
   private closeIteratorPreserving(error: unknown): never {
@@ -395,8 +464,9 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
   }
 
   return(value?: unknown): IteratorResult<T, undefined> {
-    if (typeof this.iterableIterator.return === 'function') {
-      return this.iterableIterator.return(value) as IteratorResult<T, undefined>;
+    const returnMethod = this.iterableIterator.return;
+    if (typeof returnMethod === 'function') {
+      return returnMethod.call(this.iterableIterator, value) as IteratorResult<T, undefined>;
     }
     return { done: true, value: undefined };
   }

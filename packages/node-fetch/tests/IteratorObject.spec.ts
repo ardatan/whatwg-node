@@ -331,4 +331,118 @@ describe('IteratorObject', () => {
     mapped.return?.();
     expect(closed).toBe(true);
   });
+
+  it('reduces with and without an initial value', () => {
+    expect(iteratorFrom([1, 2, 3]).reduce((total, value) => total + value)).toBe(6);
+    expect(
+      iteratorFrom([1, 2, 3])
+        .map(value => value)
+        .reduce((total, value) => total + value),
+    ).toBe(6);
+    expect(iteratorFrom<number>([]).reduce((total, value) => total + value, 0)).toBe(0);
+    expect(() => iteratorFrom<number>([]).reduce((total, value) => total + value)).toThrow(
+      TypeError,
+    );
+
+    const withInitial: number[] = [];
+    iteratorFrom(['a', 'b']).reduce((_total, value, index) => {
+      withInitial.push(index);
+      return value;
+    }, 'seed');
+    expect(withInitial).toEqual([0, 1]);
+
+    const withoutInitial: number[] = [];
+    iteratorFrom(['a', 'b']).reduce((_total, value, index) => {
+      withoutInitial.push(index);
+      return value;
+    });
+    expect(withoutInitial).toEqual([1]);
+  });
+
+  it('normalizes take and drop counts', () => {
+    expect(iteratorFrom([1, 2, 3]).take(1.5).toArray()).toEqual([1]);
+    expect(iteratorFrom([1, 2, 3]).drop(1.5).toArray()).toEqual([2, 3]);
+    expect(
+      iteratorFrom([1, 2, 3])
+        .map(value => value)
+        .take(1.5)
+        .toArray(),
+    ).toEqual([1]);
+    expect(() => iteratorFrom([1, 2, 3]).take(Number.NaN)).toThrow(RangeError);
+    expect(() => iteratorFrom([1, 2, 3]).drop(-1)).toThrow(RangeError);
+  });
+
+  it('rejects a non-object iterator result', () => {
+    const source = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        return 1 as unknown as IteratorResult<number>;
+      },
+    };
+    expect(() => new PonyfillIteratorObject(source, 'IteratorObject').chunks(1).next()).toThrow(
+      TypeError,
+    );
+    expect(() => new PonyfillIteratorObject(source, 'IteratorObject').join()).toThrow(TypeError);
+    expect(() => new PonyfillIteratorObject(source, 'IteratorObject').includes(1)).toThrow(
+      TypeError,
+    );
+  });
+
+  it('reads a skipped includes value before continuing', () => {
+    let reads = 0;
+    let nextCalls = 0;
+    const source = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        nextCalls++;
+        if (nextCalls === 1) {
+          return {
+            done: false,
+            get value() {
+              reads++;
+              throw new Error('value failed');
+            },
+          };
+        }
+        return { done: false, value: 2 };
+      },
+      return() {
+        throw new Error('should not close');
+      },
+    } as IterableIterator<number>;
+    expect(() => new PonyfillIteratorObject(source, 'IteratorObject').includes(2, 1)).toThrow(
+      'value failed',
+    );
+    expect(reads).toBe(1);
+  });
+
+  it('reads the source return method once', () => {
+    let reads = 0;
+    let closed = 0;
+    const source = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        return { done: false, value: 1 };
+      },
+      get return() {
+        reads++;
+        if (reads > 1) {
+          return undefined;
+        }
+        return () => {
+          closed++;
+          return { done: true, value: undefined };
+        };
+      },
+    } as IterableIterator<number>;
+    new PonyfillIteratorObject(source, 'IteratorObject').return();
+    expect(reads).toBe(1);
+    expect(closed).toBe(1);
+  });
 });
