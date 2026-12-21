@@ -1,5 +1,5 @@
 ---
-'@whatwg-node/node-fetch': minor
+'@whatwg-node/node-fetch': patch
 ---
 
-Implement `Iterator.prototype.chunks`, `join`, and `includes` on `IteratorObject` so Headers and FormData iterators match the TypeScript 7.1 / ES2027 iterator helpers.
+Implement `Iterator.prototype.chunks`, `join`, and `includes` on `IteratorObject` so Headers and FormData iterators type-check and build against TypeScript 7.1.
