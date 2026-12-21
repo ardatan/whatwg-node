@@ -56,7 +56,7 @@
     "@types/react-dom": "19.3.0",
     "@typescript-eslint/eslint-plugin": "8.76.0",
     "@typescript-eslint/parser": "8.76.0",
-    "@typescript/native": "npm:typescript@7.0.2",
+    "@typescript/native": "npm:typescript@7.1.2",
     "babel-jest": "30.4.1",
     "bob-the-bundler": "7.0.1",
     "bun": "1.5.0",

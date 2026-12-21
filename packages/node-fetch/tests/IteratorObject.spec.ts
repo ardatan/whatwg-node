@@ -1,0 +1,115 @@
+import { describe, expect, it } from '@jest/globals';
+import { PonyfillFormData } from '../src/FormData.js';
+import { PonyfillHeaders } from '../src/Headers.js';
+import { PonyfillIteratorObject } from '../src/IteratorObject.js';
+
+function iteratorFrom<T>(values: T[]): PonyfillIteratorObject<T> {
+  return new PonyfillIteratorObject(values[Symbol.iterator](), 'IteratorObject');
+}
+
+describe('IteratorObject', () => {
+  it('keeps existing iterator helpers working', () => {
+    expect(
+      iteratorFrom([1, 2, 3, 4])
+        .map(value => value * 2)
+        .toArray(),
+    ).toEqual([2, 4, 6, 8]);
+    expect(
+      iteratorFrom([1, 2, 3, 4])
+        .filter(value => value % 2 === 0)
+        .toArray(),
+    ).toEqual([2, 4]);
+  });
+
+  describe('chunks', () => {
+    it('yields successive arrays and a trailing partial chunk', () => {
+      expect(iteratorFrom([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]).chunks(3).toArray()).toEqual([
+        [0, 1, 2],
+        [3, 4, 5],
+        [6, 7, 8],
+        [9],
+      ]);
+    });
+
+    it('returns no chunks for an empty iterator', () => {
+      expect(iteratorFrom<number>([]).chunks(2).toArray()).toEqual([]);
+    });
+
+    it('rejects a non-integer chunkSize', () => {
+      expect(() => iteratorFrom([1, 2]).chunks(1.5)).toThrow(TypeError);
+      expect(() => iteratorFrom([1, 2]).chunks(Number.NaN)).toThrow(TypeError);
+    });
+
+    it('rejects a chunkSize outside 1..2^32-1', () => {
+      expect(() => iteratorFrom([1, 2]).chunks(0)).toThrow(RangeError);
+      expect(() => iteratorFrom([1, 2]).chunks(-1)).toThrow(RangeError);
+      expect(() => iteratorFrom([1, 2]).chunks(2 ** 32)).toThrow(RangeError);
+    });
+  });
+
+  describe('join', () => {
+    it('joins values with a comma by default', () => {
+      expect(iteratorFrom(['a', 'b', 'c']).join()).toBe('a,b,c');
+    });
+
+    it('joins values with the given separator', () => {
+      expect(iteratorFrom(['a', 'b', 'c']).join(', ')).toBe('a, b, c');
+    });
+
+    it('treats null and undefined as empty strings', () => {
+      expect(
+        iteratorFrom(['a', null, undefined, 'b'] as Array<string | null | undefined>).join('-'),
+      ).toBe('a---b');
+    });
+
+    it('returns an empty string for an empty iterator', () => {
+      expect(iteratorFrom<string>([]).join()).toBe('');
+    });
+  });
+
+  describe('includes', () => {
+    it('finds a value with SameValueZero comparison', () => {
+      expect(iteratorFrom([1, 2, 3]).includes(2)).toBe(true);
+      expect(iteratorFrom([1, 2, 3]).includes(4)).toBe(false);
+      expect(iteratorFrom([Number.NaN]).includes(Number.NaN)).toBe(true);
+      expect(iteratorFrom([0]).includes(-0)).toBe(true);
+    });
+
+    it('skips the given number of values before searching', () => {
+      expect(iteratorFrom([1, 2, 3]).includes(1, 1)).toBe(false);
+      expect(iteratorFrom([1, 2, 3]).includes(3, 1)).toBe(true);
+    });
+
+    it('returns false when every value is skipped', () => {
+      expect(iteratorFrom([1, 2, 3]).includes(1, Infinity)).toBe(false);
+    });
+
+    it('rejects an invalid skippedElements value', () => {
+      expect(() => iteratorFrom([1]).includes(1, 1.5)).toThrow(TypeError);
+      expect(() => iteratorFrom([1]).includes(1, -1)).toThrow(RangeError);
+    });
+  });
+
+  it('exposes the new helpers on Headers and FormData iterators', () => {
+    const headers = new PonyfillHeaders([
+      ['x-a', '1'],
+      ['x-b', '2'],
+      ['x-c', '3'],
+    ]);
+    expect(headers.keys().join(',')).toBe('x-a,x-b,x-c');
+    expect(headers.values().includes('2')).toBe(true);
+    expect(headers.entries().chunks(2).toArray()).toEqual([
+      [
+        ['x-a', '1'],
+        ['x-b', '2'],
+      ],
+      [['x-c', '3']],
+    ]);
+
+    const formData = new PonyfillFormData();
+    formData.append('first', 'a');
+    formData.append('second', 'b');
+    expect(formData.keys().join('|')).toBe('first|second');
+    expect(formData.values().includes('b')).toBe(true);
+  });
+});

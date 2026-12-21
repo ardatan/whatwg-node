@@ -2,6 +2,16 @@ import { inspect } from 'node:util';
 import { DisposableSymbols } from '@whatwg-node/disposablestack';
 import { isIterable } from './utils.js';
 
+function isSameValueZero<T>(left: T, right: T): boolean {
+  return (
+    left === right ||
+    (typeof left === 'number' &&
+      typeof right === 'number' &&
+      Number.isNaN(left) &&
+      Number.isNaN(right))
+  );
+}
+
 export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, unknown> {
   [Symbol.toStringTag] = 'IteratorObject';
   constructor(
@@ -127,6 +137,100 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
 
   toArray(): T[] {
     return Array.from(this.iterableIterator);
+  }
+
+  chunks(chunkSize: number): IteratorObject<T[], undefined, unknown> {
+    if (!Number.isInteger(chunkSize)) {
+      this.closeIterator();
+      throw new TypeError('Iterator.prototype.chunks chunkSize must be an integer');
+    }
+    if (chunkSize < 1 || chunkSize > 2 ** 32 - 1) {
+      this.closeIterator();
+      throw new RangeError('Iterator.prototype.chunks chunkSize is out of range');
+    }
+    const iterableIterator = this.iterableIterator;
+    function* chunkIterator(): Generator<T[], undefined, unknown> {
+      let buffer: T[] = [];
+      for (const value of iterableIterator) {
+        buffer.push(value);
+        if (buffer.length === chunkSize) {
+          yield buffer;
+          buffer = [];
+        }
+      }
+      if (buffer.length > 0) {
+        yield buffer;
+      }
+      return undefined;
+    }
+    return new PonyfillIteratorObject(chunkIterator(), this[Symbol.toStringTag]);
+  }
+
+  join(separator?: string): string {
+    let sep: string;
+    try {
+      sep = separator === undefined ? ',' : String(separator);
+    } catch (error) {
+      this.closeIterator();
+      throw error;
+    }
+    let result = '';
+    let first = true;
+    for (const value of this.iterableIterator) {
+      if (first) {
+        first = false;
+      } else {
+        result += sep;
+      }
+      if (value != null) {
+        try {
+          result += String(value);
+        } catch (error) {
+          this.closeIterator();
+          throw error;
+        }
+      }
+    }
+    return result;
+  }
+
+  includes(searchElement: T, skippedElements?: number): boolean {
+    let toSkip = 0;
+    if (skippedElements !== undefined) {
+      if (
+        skippedElements !== Infinity &&
+        skippedElements !== -Infinity &&
+        !Number.isInteger(skippedElements)
+      ) {
+        this.closeIterator();
+        throw new TypeError('Iterator.prototype.includes skippedElements must be an integer');
+      }
+      if (skippedElements < 0) {
+        this.closeIterator();
+        throw new RangeError('Iterator.prototype.includes skippedElements must be non-negative');
+      }
+      if (Number.isFinite(skippedElements) && skippedElements > Number.MAX_SAFE_INTEGER) {
+        this.closeIterator();
+        throw new RangeError('Iterator.prototype.includes skippedElements is out of range');
+      }
+      toSkip = skippedElements;
+    }
+    let skipped = 0;
+    for (const value of this.iterableIterator) {
+      if (skipped < toSkip) {
+        skipped++;
+        continue;
+      }
+      if (isSameValueZero(value, searchElement)) {
+        this.closeIterator();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private closeIterator(): void {
+    this.iterableIterator.return?.();
   }
 
   [DisposableSymbols.dispose](): void {
