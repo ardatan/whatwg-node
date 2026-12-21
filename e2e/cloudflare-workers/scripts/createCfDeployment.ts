@@ -68,7 +68,8 @@ export function createCfDeployment(
     },
     test: async ({ workerUrl }) => {
       console.log(`ℹ️ CloudFlare Worker deployed to URL: ${workerUrl.value}`);
-      await assertDeployedEndpoint(workerUrl.value);
+      // workers.dev can keep returning the placeholder 404 page after Pulumi reports the script as created.
+      await assertDeployedEndpoint(workerUrl.value, 12, 10000);
     },
   };
 }

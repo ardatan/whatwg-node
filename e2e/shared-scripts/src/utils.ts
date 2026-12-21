@@ -15,6 +15,9 @@ function sleep(ms: number) {
 }
 
 function isCloudflareWorkersDevScriptMissing(responseText: string) {
+  if (responseText.includes('There is nothing here yet')) {
+    return true;
+  }
   try {
     const json = JSON.parse(responseText) as {
       cloudflare_error?: boolean;
@@ -95,12 +98,10 @@ export async function waitForEndpoint(
 
       lastResponseText = await r.text();
 
-      if (!r.ok) {
-        throw new Error(`⚠️ Endpoint not ready yet, status code is ${r.status} ${r.statusText}`);
-      }
-
-      if (isCloudflareWorkersDevScriptMissing(lastResponseText)) {
-        throw new Error(`⚠️ Endpoint not ready yet, Cloudflare workers.dev script was not found`);
+      if (!r.ok || isCloudflareWorkersDevScriptMissing(lastResponseText)) {
+        throw new Error(
+          `⚠️ Endpoint not ready yet, status code is ${r.status} ${r.statusText}`.trim(),
+        );
       }
 
       if (lastResponseText.includes('Vercel')) {
@@ -115,11 +116,15 @@ export async function waitForEndpoint(
       return true;
     } catch (e: any) {
       console.warn(
-        `ℹ️ Failed to connect to endpoint: ${endpoint}, waiting ${timeout}ms...`,
+        attempt < retries
+          ? `ℹ️ Failed to connect to endpoint: ${endpoint}, waiting ${timeout}ms...`
+          : `ℹ️ Failed to connect to endpoint: ${endpoint}`,
         e.message,
       );
 
-      await sleep(timeout);
+      if (attempt < retries) {
+        await sleep(timeout);
+      }
     }
   }
 
@@ -195,8 +200,8 @@ export async function assertPOST(endpoint: string) {
   console.log(`\t✅ POST is available`);
 }
 
-export async function assertDeployedEndpoint(url: string) {
-  await waitForEndpoint(url, 5, 10000);
+export async function assertDeployedEndpoint(url: string, retries = 5, timeout = 10000) {
+  await waitForEndpoint(url, retries, timeout);
   const results = await Promise.allSettled([assertGET(url), assertPOST(url)]);
   let failed = false;
   results.forEach(result => {
