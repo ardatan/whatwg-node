@@ -97,6 +97,47 @@ describe('IteratorObject', () => {
         RangeError,
       );
     });
+
+    it('stays completed after a source pull throws', () => {
+      let pulls = 0;
+      const source: IterableIterator<number> = {
+        [Symbol.iterator]() {
+          return this;
+        },
+        next() {
+          pulls++;
+          if (pulls === 1) {
+            throw new Error('pull failed');
+          }
+          return { done: false, value: pulls };
+        },
+      };
+      const chunks = new PonyfillIteratorObject(source, 'IteratorObject').chunks(1);
+      expect(() => chunks.next()).toThrow('pull failed');
+      expect(chunks.next()).toEqual({ done: true, value: undefined });
+      expect(pulls).toBe(1);
+    });
+
+    it('rejects reentrant closure before marking the chunk iterator finished', () => {
+      let closed = false;
+      const holder: { chunks?: PonyfillIteratorObject<number[]> } = {};
+      function* source() {
+        try {
+          expect(() => holder.chunks?.return()).toThrow(TypeError);
+          yield 1;
+          yield 2;
+        } finally {
+          closed = true;
+        }
+      }
+      const chunks = new PonyfillIteratorObject(source(), 'IteratorObject').chunks(1);
+      holder.chunks = chunks as PonyfillIteratorObject<number[]>;
+      expect(chunks.next().value).toEqual([1]);
+      expect(closed).toBe(false);
+      expect(chunks.next().value).toEqual([2]);
+      chunks.return?.();
+      expect(closed).toBe(true);
+    });
   });
 
   describe('join', () => {
@@ -121,6 +162,34 @@ describe('IteratorObject', () => {
     it('throws when a value or separator cannot be converted with ToString', () => {
       expect(() => iteratorFrom([Symbol('x')] as unknown as string[]).join()).toThrow(TypeError);
       expect(() => iteratorFrom(['a']).join(Symbol('sep') as unknown as string)).toThrow(TypeError);
+    });
+
+    it('reads each iterator result value once', () => {
+      let reads = 0;
+      let nextCalls = 0;
+      const source: IterableIterator<string> = {
+        [Symbol.iterator]() {
+          return this;
+        },
+        next() {
+          nextCalls++;
+          if (nextCalls > 1) {
+            return { done: true, value: undefined };
+          }
+          return {
+            done: false,
+            get value() {
+              reads++;
+              return reads === 1 ? 'a' : 'b';
+            },
+          };
+        },
+        return() {
+          return { done: true, value: undefined };
+        },
+      };
+      expect(new PonyfillIteratorObject(source, 'IteratorObject').join()).toBe('a');
+      expect(reads).toBe(1);
     });
   });
 
@@ -202,5 +271,64 @@ describe('IteratorObject', () => {
         .map(value => value)
         .join('|'),
     ).toBe('a|b|c');
+  });
+
+  it('stops take before pulling a value beyond the limit', () => {
+    let pulls = 0;
+    let returns = 0;
+    const source: IterableIterator<number> = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        pulls++;
+        return { done: false, value: pulls };
+      },
+      return() {
+        returns++;
+        return { done: true, value: undefined };
+      },
+    };
+
+    const taken = new PonyfillIteratorObject(source, 'IteratorObject').take(2);
+    expect(taken.next().value).toBe(1);
+    expect(taken.next().value).toBe(2);
+    expect(pulls).toBe(2);
+    expect(returns).toBe(0);
+    expect(taken.next()).toEqual({ done: true, value: undefined });
+    expect(pulls).toBe(2);
+    expect(returns).toBe(1);
+
+    pulls = 0;
+    returns = 0;
+    const empty = new PonyfillIteratorObject(source, 'IteratorObject').take(0);
+    expect(empty.next()).toEqual({ done: true, value: undefined });
+    expect(pulls).toBe(0);
+    expect(returns).toBe(1);
+  });
+
+  it('rejects reentrant helper return without completing the iterator', () => {
+    let closed = false;
+    const holder: { mapped?: IteratorObject<number, undefined, unknown> } = {};
+    function* source() {
+      try {
+        yield 1;
+        yield 2;
+      } finally {
+        closed = true;
+      }
+    }
+    const mapped = new PonyfillIteratorObject(source(), 'IteratorObject').map(value => {
+      if (value === 1) {
+        expect(() => holder.mapped?.return?.()).toThrow(TypeError);
+      }
+      return value;
+    });
+    holder.mapped = mapped;
+    expect(mapped.next().value).toBe(1);
+    expect(closed).toBe(false);
+    expect(mapped.next().value).toBe(2);
+    mapped.return?.();
+    expect(closed).toBe(true);
   });
 });

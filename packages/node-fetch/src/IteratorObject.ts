@@ -23,25 +23,42 @@ function createClosableIterator<T>(
 ): IterableIterator<T> {
   let iterator: Iterator<T> | undefined;
   let closed = false;
+  let running = false;
 
   return {
     [Symbol.iterator]() {
       return this;
     },
     next(...args: [] | [unknown]) {
+      if (running) {
+        throw new TypeError('Generator is already running');
+      }
       if (closed) {
         return { done: true, value: undefined };
       }
-      iterator ??= start();
-      return iterator.next(...args) as IteratorResult<T>;
+      running = true;
+      try {
+        iterator ??= start();
+        return iterator.next(...args) as IteratorResult<T>;
+      } finally {
+        running = false;
+      }
     },
     return(value?: unknown) {
+      if (running) {
+        throw new TypeError('Generator is already running');
+      }
       if (!closed) {
+        running = true;
         closed = true;
-        if (iterator?.return) {
-          return iterator.return(value) as IteratorResult<T>;
+        try {
+          if (iterator?.return) {
+            return iterator.return(value) as IteratorResult<T>;
+          }
+          source.return?.();
+        } finally {
+          running = false;
         }
-        source.return?.();
       }
       return { done: true, value: undefined as T };
     },
@@ -110,13 +127,16 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
     const source = this.iterableIterator;
     return new PonyfillIteratorObject(
       createClosableIterator(source, function* () {
+        if (limit <= 0) {
+          source.return?.();
+          return undefined;
+        }
         let index = 0;
         for (const value of source) {
-          if (index >= limit) {
+          yield value;
+          if (++index >= limit) {
             break;
           }
-          yield value;
-          index++;
         }
         return undefined;
       }),
@@ -219,32 +239,55 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
 
     const source = this.iterableIterator;
     let finished = false;
+    let running = false;
     const chunkIterator: IterableIterator<T[]> = {
       [Symbol.iterator]() {
         return this;
       },
       next() {
+        if (running) {
+          throw new TypeError('Generator is already running');
+        }
         if (finished) {
           return { done: true, value: undefined };
         }
-        const buffer: T[] = [];
-        while (buffer.length < chunkSize) {
-          const step = source.next();
-          if (step.done) {
-            finished = true;
-            if (buffer.length === 0) {
-              return { done: true, value: undefined };
+        running = true;
+        try {
+          const buffer: T[] = [];
+          while (buffer.length < chunkSize) {
+            let step: IteratorResult<T>;
+            try {
+              step = source.next();
+              if (step.done) {
+                finished = true;
+                if (buffer.length === 0) {
+                  return { done: true, value: undefined };
+                }
+                return { done: false, value: buffer };
+              }
+              buffer.push(step.value);
+            } catch (error) {
+              finished = true;
+              throw error;
             }
-            return { done: false, value: buffer };
           }
-          buffer.push(step.value);
+          return { done: false, value: buffer };
+        } finally {
+          running = false;
         }
-        return { done: false, value: buffer };
       },
       return() {
+        if (running) {
+          throw new TypeError('Generator is already running');
+        }
         if (!finished) {
+          running = true;
           finished = true;
-          source.return?.();
+          try {
+            source.return?.();
+          } finally {
+            running = false;
+          }
         }
         return { done: true, value: undefined };
       },
@@ -277,9 +320,10 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
       } else {
         result += sep;
       }
-      if (step.value != null) {
+      const value = step.value;
+      if (value != null) {
         try {
-          result += toStringCompat(step.value);
+          result += toStringCompat(value);
         } catch (error) {
           this.closeIteratorPreserving(error);
         }
