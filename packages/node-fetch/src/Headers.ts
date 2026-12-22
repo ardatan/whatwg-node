@@ -324,7 +324,7 @@ export class PonyfillHeaders implements Headers {
   }
 
   keys(): HeadersIterator<string> {
-    return new PonyfillIteratorObject(this._keys(), 'HeadersIterator');
+    return new PonyfillIteratorObject(this._keys(), 'HeadersIterator', false);
   }
 
   *_values(): IterableIterator<string> {
@@ -334,7 +334,7 @@ export class PonyfillHeaders implements Headers {
   }
 
   values(): HeadersIterator<string> {
-    return new PonyfillIteratorObject(this._values(), 'HeadersIterator');
+    return new PonyfillIteratorObject(this._values(), 'HeadersIterator', false);
   }
 
   *_entries(): IterableIterator<[string, string]> {
@@ -342,7 +342,7 @@ export class PonyfillHeaders implements Headers {
   }
 
   entries(): HeadersIterator<[string, string]> {
-    return new PonyfillIteratorObject(this._entries(), 'HeadersIterator');
+    return new PonyfillIteratorObject(this._entries(), 'HeadersIterator', false);
   }
 
   getSetCookie() {

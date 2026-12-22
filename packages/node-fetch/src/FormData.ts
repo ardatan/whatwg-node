@@ -60,7 +60,7 @@ export class PonyfillFormData implements FormData {
   }
 
   entries(): FormDataIterator<[string, FormDataEntryValue]> {
-    return new PonyfillIteratorObject(this._entries(), 'FormDataIterator');
+    return new PonyfillIteratorObject(this._entries(), 'FormDataIterator', false);
   }
 
   _keys(): IterableIterator<string> {
@@ -68,7 +68,7 @@ export class PonyfillFormData implements FormData {
   }
 
   keys(): FormDataIterator<string> {
-    return new PonyfillIteratorObject(this._keys(), 'FormDataIterator');
+    return new PonyfillIteratorObject(this._keys(), 'FormDataIterator', false);
   }
 
   *_values(): IterableIterator<FormDataEntryValue> {
@@ -80,7 +80,7 @@ export class PonyfillFormData implements FormData {
   }
 
   values(): FormDataIterator<FormDataEntryValue> {
-    return new PonyfillIteratorObject(this._values(), 'FormDataIterator');
+    return new PonyfillIteratorObject(this._values(), 'FormDataIterator', false);
   }
 
   forEach(callback: (value: FormDataEntryValue, key: string, parent: this) => void): void {

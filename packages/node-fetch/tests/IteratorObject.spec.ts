@@ -502,4 +502,149 @@ describe('IteratorObject', () => {
       new PonyfillIteratorObject(primitiveClose, 'IteratorObject').chunks(1).return?.(),
     ).toThrow(TypeError);
   });
+
+  it('closes the source with a zero-argument return call', () => {
+    const source: IterableIterator<number> = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        return { done: false, value: 1 };
+      },
+      return(...args: [] | [unknown]) {
+        if (args.length !== 0) {
+          throw new Error('return was called with arguments');
+        }
+        return { done: true, value: undefined };
+      },
+    };
+
+    expect(new PonyfillIteratorObject(source, 'IteratorObject').includes(1)).toBe(true);
+  });
+
+  it('forwards an explicit return value to the source iterator', () => {
+    let received: unknown;
+    const source: IterableIterator<number> = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      next() {
+        return { done: false, value: 1 };
+      },
+      return(value?: unknown) {
+        received = value;
+        return { done: true, value };
+      },
+    };
+
+    expect(new PonyfillIteratorObject(source, 'IteratorObject').return('stop')).toEqual({
+      done: true,
+      value: 'stop',
+    });
+    expect(received).toBe('stop');
+  });
+
+  it('reads next once when reduce seeds and continues', () => {
+    let nextReads = 0;
+    let pulls = 0;
+    const source = {
+      [Symbol.iterator]() {
+        return this;
+      },
+      get next() {
+        nextReads++;
+        return () => {
+          pulls++;
+          if (pulls === 1) {
+            return { done: false, value: 1 };
+          }
+          if (pulls === 2) {
+            return { done: false, value: 2 };
+          }
+          return { done: true, value: undefined };
+        };
+      },
+    } as IterableIterator<number>;
+
+    expect(
+      new PonyfillIteratorObject(source, 'IteratorObject').reduce((total, value) => total + value),
+    ).toBe(3);
+    expect(nextReads).toBe(1);
+    expect(pulls).toBe(3);
+  });
+
+  it('rejects a non-callable mapper, filter, or flatMap callback before iteration', () => {
+    const makeSource = () => {
+      let pulls = 0;
+      let closes = 0;
+      const source: IterableIterator<number> = {
+        [Symbol.iterator]() {
+          return this;
+        },
+        next() {
+          pulls++;
+          return { done: true, value: undefined };
+        },
+        return() {
+          closes++;
+          return { done: true, value: undefined };
+        },
+      };
+      return {
+        source,
+        pulls: () => pulls,
+        closes: () => closes,
+      };
+    };
+
+    const mapped = makeSource();
+    expect(() =>
+      new PonyfillIteratorObject(mapped.source, 'IteratorObject').map(
+        null as unknown as (value: number) => number,
+      ),
+    ).toThrow(TypeError);
+    expect(mapped.pulls()).toBe(0);
+    expect(mapped.closes()).toBe(1);
+
+    const filtered = makeSource();
+    expect(() =>
+      new PonyfillIteratorObject(filtered.source, 'IteratorObject').filter(
+        null as unknown as (value: number) => boolean,
+      ),
+    ).toThrow(TypeError);
+    expect(filtered.pulls()).toBe(0);
+    expect(filtered.closes()).toBe(1);
+
+    const flattened = makeSource();
+    expect(() =>
+      new PonyfillIteratorObject(flattened.source, 'IteratorObject').flatMap(
+        null as unknown as (value: number) => Iterable<number>,
+      ),
+    ).toThrow(TypeError);
+    expect(flattened.pulls()).toBe(0);
+    expect(flattened.closes()).toBe(1);
+  });
+
+  it('leaves a Headers iterator resumable after an early loop exit', () => {
+    const headers = new PonyfillHeaders([
+      ['x-a', '1'],
+      ['x-b', '2'],
+    ]);
+    const keys = headers.keys();
+    const seen: string[] = [];
+    // The early exit is the behavior under test; native Headers iterators stay resumable.
+    // eslint-disable-next-line no-unreachable-loop
+    for (const key of keys) {
+      seen.push(key);
+      break;
+    }
+    expect(seen).toEqual(['x-a']);
+    expect(keys.return).toBeUndefined();
+    expect(keys.next()).toEqual({ done: false, value: 'x-b' });
+
+    const mapped = headers.keys().map(key => key);
+    expect(mapped.next().value).toBe('x-a');
+    mapped.return?.();
+    expect(mapped.next()).toEqual({ done: true, value: undefined });
+  });
 });
