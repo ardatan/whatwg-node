@@ -503,6 +503,34 @@ function safeWrite<TWritable extends Writable>(
   }
 }
 
+/**
+ * Cancel the body of a response that will not be sent, because the client left before it was ready.
+ * Nothing reads the body then, so this is the only signal its source gets to release what it holds.
+ */
+export function cancelUnsentResponseBody(fetchResponse: Response | undefined) {
+  if (
+    !fetchResponse ||
+    // Buffered by the ponyfill: there is no source to release
+    // @ts-expect-error - bodyType is a private property
+    fetchResponse['bodyType'] === 'String' ||
+    // @ts-expect-error - _buffer is a private property
+    fetchResponse._buffer
+  ) {
+    return;
+  }
+  const fetchBody = fetchResponse.body;
+  if (isReadable(fetchBody)) {
+    fetchBody.destroy();
+  } else if (isReadableStream(fetchBody) && !fetchBody.locked) {
+    // Ignore cancel() failures (e.g. stream already closed/errored)
+    handleMaybePromise(
+      () => fetchBody.cancel(),
+      () => {},
+      () => {},
+    );
+  }
+}
+
 export function sendNodeResponse(
   fetchResponse: Response,
   serverResponse: NodeResponse,
@@ -515,6 +543,7 @@ export function sendNodeResponse(
   discardUnreadNodeRequestBody(nodeRequest, fetchResponse);
 
   if (serverResponse.closed || serverResponse.destroyed || serverResponse.writableEnded) {
+    cancelUnsentResponseBody(fetchResponse);
     return;
   }
   if (!fetchResponse) {

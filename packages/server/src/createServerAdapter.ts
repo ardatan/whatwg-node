@@ -18,6 +18,7 @@ import {
   type ServerAdapterInitialContext,
 } from './types.js';
 import {
+  cancelUnsentResponseBody,
   completeAssign,
   createCustomAbortControllerSignal,
   discardUnreadNodeRequestBody,
@@ -430,6 +431,7 @@ function createServerAdapter<
             },
           );
         }
+        cancelUnsentResponseBody(response);
       },
     );
   }
