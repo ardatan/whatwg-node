@@ -1,5 +1,13 @@
 # @whatwg-node/node-fetch
 
+## 0.9.5
+
+### Patch Changes
+
+- [`84b2b61`](https://github.com/ardatan/whatwg-node/commit/84b2b618d0546672bae29dc64fb449692f511055)
+  Thanks [@ardatan](https://github.com/ardatan)! - Implement missing `chunks`,
+  `join` and `includes` methods for `IteratorObject`
+
 ## 0.9.4
 
 ### Patch Changes
