@@ -5,7 +5,7 @@ import { Busboy, BusboyFileStream } from '@fastify/busboy';
 import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
 import { hasArrayBufferMethod, hasBufferMethod, hasBytesMethod, PonyfillBlob } from './Blob.js';
 import { PonyfillFile } from './File.js';
-import { getStreamFromFormData, PonyfillFormData } from './FormData.js';
+import { getStreamFromFormData, PonyfillFormData, unescapeFormDataName } from './FormData.js';
 import { PonyfillReadableStream } from './ReadableStream.js';
 import { fakePromise, isArrayBufferView } from './utils.js';
 
@@ -328,7 +328,7 @@ export class PonyfillBody<TJSON = any> implements Body {
             new Error(`Field value size exceeded: ${formDataLimits?.fieldSize} bytes`),
           );
         }
-        this._formData!.set(name, value);
+        this._formData!.set(unescapeFormDataName(name), value);
       });
 
       bb.on('file', (name, fileStream, filename, _transferEncoding, mimeType) => {
@@ -346,8 +346,8 @@ export class PonyfillBody<TJSON = any> implements Body {
             complete(new Error(`File size limit exceeded: ${formDataLimits?.fileSize} bytes`));
           }
           currFile = null;
-          const file = new PonyfillFile(chunks, filename, { type: mimeType });
-          this._formData!.set(name, file);
+          const file = new PonyfillFile(chunks, unescapeFormDataName(filename), { type: mimeType });
+          this._formData!.set(unescapeFormDataName(name), file);
         });
       });
 
