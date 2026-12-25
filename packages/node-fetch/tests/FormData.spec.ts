@@ -330,6 +330,136 @@ describe('Form Data', () => {
     expect(parsed.get('a"b')).toBe('two');
   });
 
+  async function serializeFormData(formData: PonyfillFormData) {
+    const serialized = new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: formData,
+    });
+    return {
+      body: await serialized.text(),
+      contentType: serialized.headers.get('content-type')!,
+    };
+  }
+
+  async function parseSerializedFormData(
+    body: string,
+    contentType: string,
+    parser: 'package' | 'node',
+  ) {
+    if (parser === 'node') {
+      return new Response(body, {
+        headers: {
+          'content-type': contentType,
+        },
+      }).formData();
+    }
+
+    return new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': contentType,
+      },
+    }).formData();
+  }
+
+  function expectSingleRole(parsed: FormData) {
+    expect(parsed.getAll('role')).toEqual(['member']);
+  }
+
+  it.each(['package', 'node'] as const)(
+    'keeps a sibling field unchanged when a filename contains quotes or line breaks (%s parser)',
+    async parser => {
+      const fileName = 'a"\r\nContent-Disposition: form-data; name="role';
+      const formData = new PonyfillFormData();
+      formData.append('role', 'member');
+      formData.append('avatar', new PonyfillFile(['admin'], fileName, { type: 'text/plain' }));
+
+      const serialized = await serializeFormData(formData);
+      const dispositionLines = serialized.body
+        .split('\r\n')
+        .filter(line => line.startsWith('Content-Disposition:'));
+
+      expect(dispositionLines).toEqual([
+        'Content-Disposition: form-data; name="role"',
+        'Content-Disposition: form-data; name="avatar"; filename="a%22%0D%0AContent-Disposition: form-data; name=%22role"',
+      ]);
+
+      const parsed = await parseSerializedFormData(serialized.body, serialized.contentType, parser);
+      expectSingleRole(parsed);
+      const file = parsed.get('avatar') as File;
+      expect(file.name).toBe(fileName);
+      expect(await file.text()).toBe('admin');
+    },
+  );
+
+  it.each(['package', 'node'] as const)(
+    'keeps a sibling field unchanged when a filename contains only a quote (%s parser)',
+    async parser => {
+      const formData = new PonyfillFormData();
+      formData.append('role', 'member');
+      formData.append('avatar', new PonyfillFile(['file-body'], 'a"b.txt', { type: 'text/plain' }));
+
+      const serialized = await serializeFormData(formData);
+      expect(serialized.body).toContain('filename="a%22b.txt"');
+      expect(serialized.body).not.toContain('filename="a"b.txt"');
+
+      const parsed = await parseSerializedFormData(serialized.body, serialized.contentType, parser);
+      expectSingleRole(parsed);
+      const file = parsed.get('avatar') as File;
+      expect(file.name).toBe('a"b.txt');
+      expect(await file.text()).toBe('file-body');
+    },
+  );
+
+  it.each(['package', 'node'] as const)(
+    'keeps a sibling field unchanged when a field name contains a line break (%s parser)',
+    async parser => {
+      const formData = new PonyfillFormData();
+      formData.append('role', 'member');
+      formData.append('note\r\nContent-Disposition: form-data; name="role', 'admin');
+
+      const serialized = await serializeFormData(formData);
+      const dispositionLines = serialized.body
+        .split('\r\n')
+        .filter(line => line.startsWith('Content-Disposition:'));
+
+      expect(dispositionLines).toEqual([
+        'Content-Disposition: form-data; name="role"',
+        'Content-Disposition: form-data; name="note%0D%0AContent-Disposition: form-data; name=%22role"',
+      ]);
+
+      const parsed = await parseSerializedFormData(serialized.body, serialized.contentType, parser);
+      expectSingleRole(parsed);
+      expect(parsed.get('note\r\nContent-Disposition: form-data; name="role')).toBe('admin');
+    },
+  );
+
+  it.each(['package', 'node'] as const)(
+    'keeps a sibling field unchanged when a file content type contains a line break (%s parser)',
+    async parser => {
+      const formData = new PonyfillFormData();
+      formData.append('role', 'member');
+      formData.append(
+        'avatar',
+        new PonyfillFile(['admin'], 'avatar.txt', {
+          type: 'text/plain\r\nContent-Disposition: form-data; name="role"\r\n\r\nadmin',
+        }),
+      );
+
+      const serialized = await serializeFormData(formData);
+      expect(serialized.body).toContain('Content-Type: application/octet-stream');
+      expect(serialized.body).not.toContain(
+        'Content-Disposition: form-data; name="role"\r\n\r\nadmin',
+      );
+
+      const parsed = await parseSerializedFormData(serialized.body, serialized.contentType, parser);
+      expectSingleRole(parsed);
+      const file = parsed.get('avatar') as File;
+      expect(await file.text()).toBe('admin');
+    },
+  );
+
   it('replaces a Blob type with characters outside printable ASCII', async () => {
     const formData = new PonyfillFormData();
     formData.append(
