@@ -267,6 +267,7 @@ export class PonyfillBody<TJSON = any> implements Body {
       ...this.options.formDataLimits,
       ...opts?.formDataLimits,
     };
+    const decodeMultipartNames = isMultipartFormData(this.contentType);
     return new Promise((resolve, reject) => {
       const stream = this.body?.readable;
       if (!stream) {
@@ -328,7 +329,7 @@ export class PonyfillBody<TJSON = any> implements Body {
             new Error(`Field value size exceeded: ${formDataLimits?.fieldSize} bytes`),
           );
         }
-        this._formData!.set(unescapeFormDataName(name), value);
+        this._formData!.set(decodeMultipartNames ? unescapeFormDataName(name) : name, value);
       });
 
       bb.on('file', (name, fileStream, filename, _transferEncoding, mimeType) => {
@@ -346,8 +347,12 @@ export class PonyfillBody<TJSON = any> implements Body {
             complete(new Error(`File size limit exceeded: ${formDataLimits?.fileSize} bytes`));
           }
           currFile = null;
-          const file = new PonyfillFile(chunks, unescapeFormDataName(filename), { type: mimeType });
-          this._formData!.set(unescapeFormDataName(name), file);
+          const fileName =
+            decodeMultipartNames && typeof filename === 'string'
+              ? unescapeFormDataName(filename)
+              : filename;
+          const file = new PonyfillFile(chunks, fileName, { type: mimeType });
+          this._formData!.set(decodeMultipartNames ? unescapeFormDataName(name) : name, file);
         });
       });
 
@@ -628,6 +633,10 @@ function createFormDataBoundary(): string {
     boundary += alphabet[Math.floor(Math.random() * alphabet.length)];
   }
   return boundary;
+}
+
+function isMultipartFormData(contentType: string | null): boolean {
+  return contentType?.split(';', 1)[0].trim().toLowerCase() === 'multipart/form-data';
 }
 
 function isFormData(value: any): value is FormData {

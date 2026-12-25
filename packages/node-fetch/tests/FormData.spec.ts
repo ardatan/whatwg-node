@@ -262,6 +262,40 @@ describe('Form Data', () => {
     expect(await file.text()).toBe('file-body');
   });
 
+  it('parses a multipart file part that has no filename', async () => {
+    const body =
+      '--B\r\n' +
+      'Content-Disposition: form-data; name="upload"\r\n' +
+      'Content-Type: application/octet-stream\r\n' +
+      '\r\n' +
+      'file-body\r\n' +
+      '--B--\r\n';
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=B',
+      },
+    }).formData();
+
+    const file = parsed.get('upload') as File;
+    expect(file).toBeTruthy();
+    expect(await file.text()).toBe('file-body');
+  });
+
+  it('does not decode percent sequences in urlencoded field names', async () => {
+    const params = new PonyfillURLSearchParams();
+    params.append('a%22b', 'one');
+    params.append('a"b', 'two');
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: params,
+    }).formData();
+
+    expect(parsed.get('a%22b')).toBe('one');
+    expect(parsed.get('a"b')).toBe('two');
+  });
+
   it('replaces a Blob type with characters outside printable ASCII', async () => {
     const formData = new PonyfillFormData();
     formData.append(
