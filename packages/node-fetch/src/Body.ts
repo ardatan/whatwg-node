@@ -329,7 +329,7 @@ export class PonyfillBody<TJSON = any> implements Body {
             new Error(`Field value size exceeded: ${formDataLimits?.fieldSize} bytes`),
           );
         }
-        this._formData!.set(decodeMultipartNames ? unescapeFormDataName(name) : name, value);
+        this._formData!.set(decodeParsedFormDataName(name, decodeMultipartNames), value);
       });
 
       bb.on('file', (name, fileStream, filename, _transferEncoding, mimeType) => {
@@ -348,11 +348,11 @@ export class PonyfillBody<TJSON = any> implements Body {
           }
           currFile = null;
           const fileName =
-            decodeMultipartNames && typeof filename === 'string'
-              ? unescapeFormDataName(filename)
+            typeof filename === 'string'
+              ? decodeParsedFormDataName(filename, decodeMultipartNames)
               : filename;
           const file = new PonyfillFile(chunks, fileName, { type: mimeType });
-          this._formData!.set(decodeMultipartNames ? unescapeFormDataName(name) : name, file);
+          this._formData!.set(decodeParsedFormDataName(name, decodeMultipartNames), file);
         });
       });
 
@@ -637,6 +637,10 @@ function createFormDataBoundary(): string {
 
 function isMultipartFormData(contentType: string | null): boolean {
   return contentType?.split(';', 1)[0].trim().toLowerCase() === 'multipart/form-data';
+}
+
+function decodeParsedFormDataName(name: string, decodeMultipartNames: boolean): string {
+  return decodeMultipartNames && typeof name === 'string' ? unescapeFormDataName(name) : name;
 }
 
 function isFormData(value: any): value is FormData {

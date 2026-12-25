@@ -283,6 +283,40 @@ describe('Form Data', () => {
     expect(await file.text()).toBe('file-body');
   });
 
+  it('parses a multipart field that has no name', async () => {
+    const body = '--B\r\nContent-Disposition: form-data\r\n\r\nfield-body\r\n--B--\r\n';
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=B',
+      },
+    }).formData();
+
+    expect([...parsed.values()]).toContain('field-body');
+  });
+
+  it('parses a multipart file that has no field name', async () => {
+    const body =
+      '--B\r\n' +
+      'Content-Disposition: form-data; filename="a.txt"\r\n' +
+      'Content-Type: text/plain\r\n' +
+      '\r\n' +
+      'file-body\r\n' +
+      '--B--\r\n';
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=B',
+      },
+    }).formData();
+
+    const file = [...parsed.values()][0] as File;
+    expect(file.name).toBe('a.txt');
+    expect(await file.text()).toBe('file-body');
+  });
+
   it('does not decode percent sequences in urlencoded field names', async () => {
     const params = new PonyfillURLSearchParams();
     params.append('a%22b', 'one');
