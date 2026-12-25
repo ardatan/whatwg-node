@@ -1,5 +1,16 @@
 # @whatwg-node/node-fetch
 
+## 0.9.6
+
+### Patch Changes
+
+- [#3965](https://github.com/ardatan/whatwg-node/pull/3965)
+  [`6930426`](https://github.com/ardatan/whatwg-node/commit/69304265a7587cad63974f090796bd1312a4f193)
+  Thanks [@ardatan](https://github.com/ardatan)! - Escape CR, LF and `"` in
+  multipart field names and filenames, and decode those sequences when parsing
+  `FormData`. A Blob type with characters outside printable ASCII is sent as
+  `application/octet-stream`.
+
 ## 0.9.5
 
 ### Patch Changes
