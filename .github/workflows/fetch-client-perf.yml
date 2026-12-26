@@ -1,0 +1,62 @@
+name: fetch-client-perf
+
+on:
+  pull_request:
+    paths:
+      - 'packages/node-fetch/**'
+      - 'packages/fetch/**'
+      - 'scripts/run-fetch-client-benchmark.mjs'
+      - 'scripts/ci-fetch-client-perf-gate.mjs'
+      - '.github/workflows/fetch-client-perf.yml'
+
+concurrency:
+  group: fetch-client-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup env
+        uses: the-guild-org/shared-config/setup@v1
+        with:
+          install-command: bash scripts/ci-npm-install.sh
+          node-version-file: .node-version
+
+      - name: Add master worktree
+        run: git worktree add ../whatwg-node-master origin/master
+
+      - name: Install master worktree deps
+        working-directory: ../whatwg-node-master
+        run: bash scripts/ci-npm-install.sh
+
+      - name: Benchmark master
+        run: |
+          REPO_ROOT="$PWD/../whatwg-node-master" \
+            node ./node_modules/tsx/dist/cli.mjs scripts/run-fetch-client-benchmark.mjs \
+            --out /tmp/fetch-client-master.json
+
+      - name: Benchmark PR
+        run: |
+          REPO_ROOT="$PWD" \
+            node ./node_modules/tsx/dist/cli.mjs scripts/run-fetch-client-benchmark.mjs \
+            --out /tmp/fetch-client-pr.json
+
+      - name: Compare vs master and comment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_PR: ${{ github.event.pull_request.number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: >-
+          node scripts/ci-fetch-client-perf-gate.mjs
+          /tmp/fetch-client-master.json
+          /tmp/fetch-client-pr.json
