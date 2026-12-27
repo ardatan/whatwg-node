@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
 import { addAbortSignal, Readable } from 'node:stream';
 import { Busboy, BusboyFileStream } from '@fastify/busboy';
 import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
@@ -586,7 +587,8 @@ function processBodyInit(bodyInit: BodyPonyfillInit | null): {
     };
   }
   if (isFormData(bodyInit)) {
-    const boundary = createFormDataBoundary();
+    // It always has the same length, so a FormData body keeps its size when it is sent again
+    const boundary = randomUUID();
     const contentType = `multipart/form-data; boundary=${boundary}`;
     return {
       bodyType: BodyInitType.FormData,
@@ -621,18 +623,6 @@ function processBodyInit(bodyInit: BodyPonyfillInit | null): {
   }
 
   throw new Error('Unknown body type');
-}
-
-const FORM_DATA_BOUNDARY_LENGTH = 16;
-
-function createFormDataBoundary(): string {
-  // A fixed length keeps a resent FormData body the same size, so Content-Length stays valid.
-  const alphabet = '0123456789abcdefghijklmnopqrstuvwxyz';
-  let boundary = '';
-  for (let i = 0; i < FORM_DATA_BOUNDARY_LENGTH; i++) {
-    boundary += alphabet[Math.floor(Math.random() * alphabet.length)];
-  }
-  return boundary;
 }
 
 function isMultipartFormData(contentType: string | null): boolean {
