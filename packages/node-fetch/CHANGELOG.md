@@ -1,5 +1,15 @@
 # @whatwg-node/node-fetch
 
+## 0.9.7
+
+### Patch Changes
+
+- [#3978](https://github.com/ardatan/whatwg-node/pull/3978)
+  [`5e9858f`](https://github.com/ardatan/whatwg-node/commit/5e9858f93cd28c1842a3c4ecc67deedc9c778063)
+  Thanks [@ardatan](https://github.com/ardatan)! - Create the boundary of a
+  `multipart/form-data` body with `crypto.randomUUID()` instead of
+  `Math.random()`. The length of the boundary stays the same for every body.
+
 ## 0.9.6
 
 ### Patch Changes
