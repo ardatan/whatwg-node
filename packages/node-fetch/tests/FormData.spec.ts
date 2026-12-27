@@ -154,8 +154,9 @@ describe('Form Data', () => {
     const firstBoundary = first.headers.get('content-type')?.split('boundary=')[1];
     const secondBoundary = second.headers.get('content-type')?.split('boundary=')[1];
 
-    expect(firstBoundary).toHaveLength(16);
-    expect(secondBoundary).toHaveLength(16);
+    expect(firstBoundary).toHaveLength(36);
+    expect(secondBoundary).toHaveLength(36);
+    expect(firstBoundary).not.toBe(secondBoundary);
     expect(Buffer.byteLength(firstText)).toBe(Buffer.byteLength(secondText));
   });
   it('support native Blob', async () => {
