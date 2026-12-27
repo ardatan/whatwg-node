@@ -103,7 +103,7 @@
     "tar": "8.2.0",
     "tmp": "0.2.7",
     "undici": "8.14.1",
-    "vite": "8.4.5"
+    "vite": "8.4.6"
   },
   "allowScripts": {
     "bun@1.4.0": true,
