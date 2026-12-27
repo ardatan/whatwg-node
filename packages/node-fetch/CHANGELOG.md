@@ -6,6 +6,16 @@
 
 - Create the boundary of a `multipart/form-data` body with `crypto.randomUUID()` instead of
   `Math.random()`. The length of the boundary is now the same for every body.
+- Follow redirects like the Fetch standard in the `node:http` transport:
+  - Stop after 20 redirects and reject with a `TypeError`.
+  - Do not send `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and `Host` to another
+    origin.
+  - Reject a redirect to another origin if its URL contains credentials.
+  - Reject a 307 or 308 redirect if the body is a stream, because it cannot be sent again.
+
+  **Behavior change:** a `POST` request that is redirected with 301 or 302, and any request other
+  than `GET` and `HEAD` that is redirected with 303, is now sent again as `GET` without a body.
+  Before, the method and the body were kept. Use 307 or 308 to keep them.
 
 ## 0.8.7
 

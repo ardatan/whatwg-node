@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { runTestsForEachFetchImpl } from '../../server/test/test-fetch';
 
 describe('Redirections', () => {
-  runTestsForEachFetchImpl((_, { fetchAPI }) => {
+  runTestsForEachFetchImpl((implementationName, { fetchAPI }) => {
     const redirectionStatusCodes = [301, 302, 303, 307, 308];
     const nonRedirectionLocationStatusCodes = [200, 201, 204];
     let requestListener: RequestListener;
@@ -21,6 +21,11 @@ describe('Redirections', () => {
         } else if (req.url === '/redirected') {
           res.writeHead(200);
           res.end('redirected');
+        } else if (req.url === '/to-data') {
+          res.writeHead(302, {
+            Location: 'data:,Hello',
+          });
+          res.end();
         }
       });
       return new Promise<void>(resolve => {
@@ -54,5 +59,18 @@ describe('Redirections', () => {
         expect(requestListener).toHaveBeenCalledTimes(1);
       });
     }
+    const itNodeHttp = implementationName === 'libcurl' ? it.skip : it;
+    itNodeHttp('rejects redirect mode error with TypeError', async () => {
+      await expect(
+        fetchAPI.fetch(`http://localhost:${addressInfo.port}/status-302`, {
+          redirect: 'error',
+        }),
+      ).rejects.toMatchObject({ name: 'TypeError' });
+    });
+    itNodeHttp('rejects a redirect to a data URL with TypeError', async () => {
+      await expect(
+        fetchAPI.fetch(`http://localhost:${addressInfo.port}/to-data`),
+      ).rejects.toMatchObject({ name: 'TypeError' });
+    });
   });
 });
