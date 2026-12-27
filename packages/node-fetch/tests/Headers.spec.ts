@@ -22,6 +22,42 @@ describe('Headers', () => {
       expect(headers.get('x-header')).toBe('bar');
     });
   });
+  describe('does not write into the given init', () => {
+    it('keeps a record unchanged', () => {
+      const init: Record<string, string> = { 'X-Header': 'foo' };
+      const headers = new PonyfillHeaders(init);
+      headers.set('x-other', 'bar');
+      expect(headers.get('x-other')).toBe('bar');
+      expect(headers.get('x-header')).toBe('foo');
+      expect(init).toEqual({ 'X-Header': 'foo' });
+    });
+    for (const [name, HeadersCtor] of [
+      ['PonyfillHeaders', PonyfillHeaders],
+      ['native Headers', globalThis.Headers],
+    ] as const) {
+      it(`keeps ${name} unchanged in both directions`, () => {
+        const source = new HeadersCtor({ 'x-header': 'foo' });
+        source.append('set-cookie', 'a=1');
+        const copy = new PonyfillHeaders(source);
+        copy.set('x-header', 'copy');
+        copy.append('set-cookie', 'b=2');
+        expect(source.get('x-header')).toBe('foo');
+        expect(source.getSetCookie()).toEqual(['a=1']);
+        source.set('x-header', 'source');
+        expect(copy.get('x-header')).toBe('copy');
+        expect(copy.getSetCookie()).toEqual(['a=1', 'b=2']);
+      });
+    }
+    it('separates two instances that share a record', () => {
+      const source = new PonyfillHeaders({ 'x-header': 'foo' });
+      source.set('x-header', 'owned');
+      const copy = new PonyfillHeaders(source);
+      source.set('x-header', 'source');
+      copy.set('x-other', 'copy');
+      expect(copy.get('x-header')).toBe('owned');
+      expect(source.get('x-other')).toBeNull();
+    });
+  });
   // TODO
   it.skip('should respect custom header serializer', async () => {
     const res = await fetchPonyfill(`${baseUrl}/headers`, {

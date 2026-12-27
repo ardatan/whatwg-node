@@ -1,7 +1,7 @@
 import { Agent as HTTPAgent } from 'node:http';
 import { Agent as HTTPSAgent } from 'node:https';
 import { BodyPonyfillInit, PonyfillBody, PonyfillBodyOptions } from './Body.js';
-import { isHeadersLike, PonyfillHeaders, PonyfillHeadersInit } from './Headers.js';
+import { PonyfillHeaders, PonyfillHeadersInit } from './Headers.js';
 import { PonyfillURL } from './URL.js';
 
 function isRequest(input: any): input is PonyfillRequest {
@@ -75,10 +75,7 @@ export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements
 
     this.cache = requestInit?.cache || 'default';
     this.credentials = requestInit?.credentials || 'same-origin';
-    this.headers =
-      requestInit?.headers && isHeadersLike(requestInit.headers)
-        ? requestInit.headers
-        : new PonyfillHeaders(requestInit?.headers);
+    this.headers = new PonyfillHeaders(requestInit?.headers);
     this.integrity = requestInit?.integrity || '';
     this.keepalive = requestInit?.keepalive != null ? requestInit?.keepalive : false;
 

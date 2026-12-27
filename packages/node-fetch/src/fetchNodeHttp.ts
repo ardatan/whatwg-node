@@ -180,7 +180,8 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
 
       const headersSerializer: typeof getHeadersObj =
         (fetchRequest.headersSerializer as any) || getHeadersObj;
-      const nodeHeaders = headersSerializer(fetchRequest.headers);
+      // Copied, because the defaults below must not end up in the headers the caller passed
+      const nodeHeaders = { ...headersSerializer(fetchRequest.headers) };
       nodeHeaders['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
       if (nodeHeaders['user-agent'] == null && nodeHeaders['User-Agent'] == null) {
         nodeHeaders['user-agent'] = 'node';

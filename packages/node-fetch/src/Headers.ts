@@ -11,9 +11,19 @@ export class PonyfillHeaders implements Headers {
   private _map: Map<string, string> | undefined;
   private objectNormalizedKeysOfHeadersInit: string[] = [];
   private objectOriginalKeysOfHeadersInit: string[] = [];
-  private _setCookies?: string[];
+  private _setCookies?: string[] | undefined;
+  private ownsHeadersInit = false;
 
-  constructor(private headersInit?: PonyfillHeadersInit) {}
+  constructor(private headersInit?: PonyfillHeadersInit) {
+    if (headersInit instanceof PonyfillHeaders) {
+      // Take over the state instead of wrapping the instance, so an unread record stays a record
+      this.headersInit = headersInit.headersInit;
+      this._map = headersInit._map && new Map(headersInit._map);
+      this._setCookies = headersInit._setCookies && [...headersInit._setCookies];
+      // Both instances share the record now, so the next write on either of them copies it
+      headersInit.ownsHeadersInit = false;
+    }
+  }
 
   // perf: we don't need to build `this.map` for Requests, as we can access the headers directly
   private _get(key: string) {
@@ -185,10 +195,13 @@ export class PonyfillHeaders implements Headers {
     }
     // A sequence can repeat a name, so it goes through the map
     if (!this._map && this.headersInit != null && !Array.isArray(this.headersInit)) {
-      if (isHeadersLike(this.headersInit)) {
-        this.headersInit.set(key, value);
-        return;
-      } else {
+      // `headersInit` belongs to the caller, who can use it again for another request or response.
+      // A `Headers` instance goes through the map, a record is copied once before the first write.
+      if (!isHeadersLike(this.headersInit)) {
+        if (!this.ownsHeadersInit) {
+          this.headersInit = { ...this.headersInit };
+          this.ownsHeadersInit = true;
+        }
         this.headersInit[key] = value;
         return;
       }
