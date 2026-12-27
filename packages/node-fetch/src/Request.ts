@@ -26,6 +26,20 @@ function isURL(obj: any): obj is URL {
   return obj?.href != null;
 }
 
+/**
+ * The agents of Node have an own `protocol` property and only support that protocol. Other agents,
+ * for example proxy agents, resolve the protocol per request, and `https-proxy-agent` does not
+ * extend the `Agent` of `node:https`. So only leave out an agent that is known not to fit.
+ */
+function isAgentForProtocol(agent: HTTPAgent | HTTPSAgent, protocol: string): boolean {
+  // Node requires this method and rejects any other object
+  if (typeof (agent as { addRequest?: unknown }).addRequest !== 'function') {
+    return false;
+  }
+  const agentProtocol: unknown = Object.getOwnPropertyDescriptor(agent, 'protocol')?.value;
+  return agentProtocol == null || agentProtocol === protocol;
+}
+
 export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements Request {
   constructor(input: RequestInfo | URL, options?: RequestPonyfillInit) {
     let _url: string | undefined;
@@ -84,12 +98,9 @@ export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements
     }
 
     if (requestInit?.agent != null) {
-      const protocol = _parsedUrl?.protocol || _url || this.url;
       if (requestInit.agent === false) {
         this.agent = false;
-      } else if (protocol.startsWith('http:') && requestInit.agent instanceof HTTPAgent) {
-        this.agent = requestInit.agent;
-      } else if (protocol.startsWith('https:') && requestInit.agent instanceof HTTPSAgent) {
+      } else if (isAgentForProtocol(requestInit.agent, this.parsedUrl.protocol)) {
         this.agent = requestInit.agent;
       }
     }
