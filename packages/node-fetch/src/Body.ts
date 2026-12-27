@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
 import { addAbortSignal, Readable } from 'node:stream';
 import { Busboy, BusboyFileStream } from '@fastify/busboy';
 import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
@@ -574,7 +575,8 @@ function processBodyInit(bodyInit: BodyPonyfillInit | null): {
     };
   }
   if (isFormData(bodyInit)) {
-    const boundary = Math.random().toString(36).substr(2);
+    // It always has the same length, so a FormData body keeps its size when it is sent again
+    const boundary = randomUUID();
     const contentType = `multipart/form-data; boundary=${boundary}`;
     return {
       bodyType: BodyInitType.FormData,
