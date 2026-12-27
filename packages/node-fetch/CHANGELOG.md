@@ -1,5 +1,13 @@
 # @whatwg-node/node-fetch
 
+## 0.8.7
+
+### Patch Changes
+
+- Escape CR, LF and `"` in multipart field names and filenames, and decode those
+  sequences when parsing `FormData`. A Blob type with characters outside printable
+  ASCII is sent as `application/octet-stream`.
+
 ## 0.8.6
 
 ### Patch Changes
