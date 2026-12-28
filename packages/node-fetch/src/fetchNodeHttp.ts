@@ -1,3 +1,4 @@
+import type { IncomingMessage } from 'node:http';
 import { request as httpRequest, STATUS_CODES } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { PassThrough, Readable } from 'node:stream';
@@ -12,13 +13,20 @@ import { PonyfillURL } from './URL.js';
 import {
   DEFAULT_ACCEPT_ENCODING,
   endStream,
-  forwardReadable,
   getHeadersObj,
   isNodeReadable,
-  pipeThrough,
+  lazyForwardReadable,
+  lazyPipeThrough,
   safeWrite,
   shouldRedirect,
 } from './utils.js';
+
+/** Drain unread HTTP response bodies when a Response is collected before anyone reads it. */
+const unreadHttpResponseBodyDrainRegistry = new FinalizationRegistry<IncomingMessage>(src => {
+  if (typeof src.resume === 'function' && !src.destroyed && !src.readableEnded) {
+    src.resume();
+  }
+});
 
 // https://fetch.spec.whatwg.org/#http-redirect-fetch step 7
 const MAX_REDIRECTS = 20;
@@ -297,40 +305,60 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
           }
         }
 
+        const statusCode = nodeResponse.statusCode || 200;
+        const trackUnreadBody =
+          fetchRequest.method !== 'HEAD' && statusCode !== 204 && statusCode !== 304;
+        let ponyfillResponse!: PonyfillResponse<TResponseJSON>;
+
+        const onBodyConsumeStart = () => {
+          if (trackUnreadBody) {
+            unreadHttpResponseBodyDrainRegistry.unregister(ponyfillResponse);
+          }
+        };
+
         let body: Readable;
         if (outputStream) {
-          pipeThrough({
+          lazyPipeThrough({
             src: nodeResponse,
             dest: outputStream,
             signal,
+            backgroundDrain: trackUnreadBody,
+            onStart: onBodyConsumeStart,
             onError: e => {
               if (!nodeResponse.destroyed) {
                 nodeResponse.destroy(e);
               }
-              if (!outputStream!.destroyed) {
-                outputStream!.destroy(e);
+              if (!outputStream.destroyed) {
+                outputStream.destroy(e);
               }
               reject(e);
             },
           });
           body = outputStream;
         } else {
-          body = forwardReadable(nodeResponse, signal);
+          body = lazyForwardReadable(nodeResponse, signal, {
+            backgroundDrain: trackUnreadBody,
+            onStart: onBodyConsumeStart,
+          });
           body.once('error', reject);
         }
 
-        const statusCode = nodeResponse.statusCode || 200;
         let statusText = nodeResponse.statusMessage || STATUS_CODES[statusCode];
         if (statusText == null) {
           statusText = '';
         }
-        const ponyfillResponse = new PonyfillResponse(body, {
+        ponyfillResponse = new PonyfillResponse(body, {
           status: statusCode,
           statusText,
           headers: nodeResponse.headers as Record<string, string>,
           url: fetchRequest.url,
           signal,
         });
+        if (trackUnreadBody) {
+          queueMicrotask(() => {
+            unreadHttpResponseBodyDrainRegistry.register(ponyfillResponse, nodeResponse);
+          });
+        }
         resolve(ponyfillResponse);
       });
 

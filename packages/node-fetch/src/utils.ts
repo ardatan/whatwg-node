@@ -177,3 +177,124 @@ export function forwardReadable(src: Readable, signal: AbortSignal | undefined):
   }
   return dest;
 }
+
+function deferBodyReadUntilConsumer(body: Readable, start: () => void, backgroundDrain?: boolean) {
+  if (backgroundDrain) {
+    setImmediate(start);
+  }
+
+  const onNewListener = (event: string | symbol) => {
+    if (event === 'data' || event === 'readable' || event === 'pipe') {
+      start();
+      body.off('newListener', onNewListener);
+    }
+  };
+  body.on('newListener', onNewListener);
+
+  if (typeof body.iterator === 'function') {
+    const underlyingIterator = body.iterator.bind(body);
+    body.iterator = (...args: Parameters<typeof body.iterator>) => {
+      start();
+      return underlyingIterator(...args);
+    };
+  }
+
+  const underlyingAsyncIterator = body[Symbol.asyncIterator]?.bind(body);
+  if (underlyingAsyncIterator) {
+    body[Symbol.asyncIterator] = () => {
+      start();
+      return underlyingAsyncIterator();
+    };
+  }
+}
+
+function wireForwardReadable(src: Readable, dest: Readable) {
+  src.on('data', (chunk: Buffer) => {
+    if (!dest.push(chunk)) {
+      src.pause();
+    }
+  });
+  src.once('end', () => dest.push(null));
+  src.once('error', err => dest.destroy(err));
+}
+
+/**
+ * Like {@link forwardReadable}, but defers wiring `src` until something reads the body.
+ * Abort still applies immediately on `src`.
+ */
+export function lazyForwardReadable(
+  src: Readable,
+  signal: AbortSignal | undefined,
+  {
+    backgroundDrain = false,
+    onStart,
+  }: {
+    backgroundDrain?: boolean | undefined;
+    onStart?: (() => void) | undefined;
+  } = {},
+): Readable {
+  let wired = false;
+  const start = () => {
+    if (wired) {
+      return;
+    }
+    wired = true;
+    onStart?.();
+    wireForwardReadable(src, dest);
+  };
+
+  const dest = new Readable({
+    highWaterMark: 2 * getDefaultHighWaterMark(false),
+    read() {
+      start();
+      src.resume();
+    },
+    destroy(err, callback) {
+      if (!src.destroyed) {
+        src.destroy();
+      }
+      callback(err);
+    },
+  });
+
+  if (signal) {
+    destroyOnAbort(src, signal);
+  }
+  deferBodyReadUntilConsumer(dest, start, backgroundDrain);
+  return dest;
+}
+
+/**
+ * Like {@link pipeThrough}, but defers `src.pipe(dest)` until the response body
+ * is actually read. Avoids eager decompress work when callers only need status/headers.
+ */
+export function lazyPipeThrough({
+  src,
+  dest,
+  signal,
+  onError,
+  onStart,
+  backgroundDrain = false,
+}: {
+  src: Readable;
+  dest: Writable & Readable;
+  signal?: AbortSignal | undefined;
+  onError?: ((e: Error) => void) | undefined;
+  onStart?: (() => void) | undefined;
+  backgroundDrain?: boolean | undefined;
+}) {
+  let piped = false;
+  const startPipe = () => {
+    if (piped) {
+      return;
+    }
+    piped = true;
+    onStart?.();
+    pipeThrough({ src, dest, onError });
+  };
+
+  if (signal) {
+    destroyOnAbort(src, signal);
+  }
+  deferBodyReadUntilConsumer(dest, startPipe, backgroundDrain);
+}
