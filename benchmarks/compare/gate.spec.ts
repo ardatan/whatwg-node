@@ -65,7 +65,11 @@ describe('benchmark gate', () => {
       suite,
       '`master`',
     );
-    expect(gate.failures).toEqual(['GET JSON: -25.0% throughput vs `master`']);
+    // The lead against the rival shrank as well, from 2.00× to 1.50×.
+    expect(gate.failures).toEqual([
+      'GET JSON: -25.0% throughput vs `master`',
+      'GET JSON: ratio vs rival 1.0.0 1.50×, `master` 2.00×',
+    ]);
   });
 
   it('uses the median round, so one bad round does not fail the gate', () => {
@@ -85,6 +89,55 @@ describe('benchmark gate', () => {
       suite,
     );
     expect(gate.comparisons[0]!.ratio).toBe(1);
+  });
+
+  describe('shrinking lead', () => {
+    // The base leads the rival by 1.50×, and still beats the PR in the base comparison.
+    const lead = (pr: number) =>
+      results({
+        pr: rounds(pr, pr, pr),
+        base: rounds(1500, 1500, 1500),
+        rival: rounds(1000, 1000, 1000),
+      });
+
+    it('fails when the lead shrank by more than the margin, although the PR still wins', () => {
+      const gate = evaluate(lead(1400), suite, '`master`');
+      // At 1400 the PR is also 6.7% slower than the base itself.
+      expect(gate.failures).toEqual([
+        'GET JSON: -6.7% throughput vs `master`',
+        'GET JSON: ratio vs rival 1.0.0 1.40×, `master` 1.50×',
+      ]);
+      expect(renderMarkdown(lead(1400), suite, gate, '`master`')).toContain('❌ lead shrank');
+    });
+
+    it('passes a stable lead, down to exactly the margin', () => {
+      expect(evaluate(lead(1500), suite, '`master`').failures).toEqual([]);
+      expect(evaluate(lead(1500 * (1 - NOISE_MARGIN)), suite, '`master`').failures).toEqual([]);
+    });
+
+    it('shows the ratio of the PR and of the base against the rival', () => {
+      const data = lead(1500);
+      const markdown = renderMarkdown(data, suite, evaluate(data, suite, '`master`'), '`master`');
+      expect(markdown).toContain('| This PR vs it | Base vs it |');
+      expect(markdown).toContain('| **+50.0%** | **+50.0%** |');
+    });
+
+    it('fails a known pair whose gap to the rival grew', () => {
+      const known = { ...suite, knownBehind: ['json/rival'] };
+      const gate = evaluate(
+        results({
+          pr: rounds(600, 600, 600),
+          base: rounds(700, 700, 700),
+          rival: rounds(1000, 1000, 1000),
+        }),
+        known,
+      );
+      // At 600 the PR is also slower than the base itself.
+      expect(gate.failures).toEqual([
+        'GET JSON: -14.3% throughput vs base',
+        'GET JSON: ratio vs rival 1.0.0 0.60×, base 0.70×',
+      ]);
+    });
   });
 
   describe('known behind', () => {
@@ -113,7 +166,11 @@ describe('benchmark gate', () => {
         }),
         known,
       );
-      expect(gate.failures).toHaveLength(1);
+      // The base comparison, and the gap to the rival, which grew from 0.70× to 0.50×.
+      expect(gate.failures).toEqual([
+        'GET JSON: -28.6% throughput vs base',
+        'GET JSON: ratio vs rival 1.0.0 0.50×, base 0.70×',
+      ]);
     });
 
     it('does not take one run ahead as a reason to remove the pair', () => {
@@ -142,6 +199,7 @@ describe('benchmark gate', () => {
     const data = results({ pr: rounds(1000), base, rival: rounds(1000) });
     expect(evaluate(data, suite, '`master`', true).failures).toEqual([
       'GET JSON: incomplete comparison with `master`',
+      'GET JSON: incomplete comparison of `master` with rival 1.0.0',
     ]);
   });
 

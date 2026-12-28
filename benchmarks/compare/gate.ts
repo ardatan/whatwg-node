@@ -48,7 +48,7 @@ export interface SuiteDefinition {
   knownBehind: readonly string[];
 }
 
-export type Status = 'pass' | 'behind' | 'known-behind' | 'regression';
+export type Status = 'pass' | 'behind' | 'known-behind' | 'regression' | 'shrank';
 
 export interface Comparison {
   scenario: string;
@@ -57,6 +57,8 @@ export interface Comparison {
   ratio: number;
   min: number;
   max: number;
+  /** For a competitor: the base commit's ratio against it in the same run. */
+  baseRatio?: number;
   status: Status;
 }
 
@@ -183,12 +185,33 @@ export function evaluate(
       if (known && ratio > 1 + NOISE_MARGIN) {
         aheadInThisRun.push(pair);
       }
+      let baseRatio: number | undefined;
+      const base = byContender![BASE];
+      if (against !== BASE && base) {
+        if (isComplete(base, other)) {
+          baseRatio = median(base.map((slices, round) => pairedRatio(slices, other[round]!)));
+          // Catches a shrinking lead, and a competitor that gets faster than our code follows.
+          if (ratio < baseRatio * (1 - NOISE_MARGIN)) {
+            failures.push(
+              `${name}: ratio vs ${suite.competitors[against]} ${ratio.toFixed(2)}×, ${baseLabel} ${baseRatio.toFixed(2)}×`,
+            );
+            if (status === 'pass') {
+              status = 'shrank';
+            }
+          }
+        } else if (requireBase) {
+          failures.push(
+            `${name}: incomplete comparison of ${baseLabel} with ${suite.competitors[against]}`,
+          );
+        }
+      }
       comparisons.push({
         scenario,
         against,
         ratio,
         min: Math.min(...ratios),
         max: Math.max(...ratios),
+        ...(baseRatio == null ? {} : { baseRatio }),
         status,
       });
     }
@@ -200,6 +223,7 @@ const STATUS_CELL: Record<Status, string> = {
   pass: '✅',
   behind: '❌ behind',
   regression: '❌ regression',
+  shrank: '❌ lead shrank',
   'known-behind': '⚠️ behind (known)',
 };
 
@@ -244,8 +268,15 @@ export function renderMarkdown(
 
   lines.push(
     '',
-    '| Scenario | Implementation | Req/s | p50 | p99 | This PR vs it | Range over rounds | Gate |',
-    '|---|---|---:|---:|---:|---:|---:|---|',
+    ...(hasBase
+      ? [
+          '| Scenario | Implementation | Req/s | p50 | p99 | This PR vs it | Base vs it | Range over rounds | Gate |',
+          '|---|---|---:|---:|---:|---:|---:|---:|---|',
+        ]
+      : [
+          '| Scenario | Implementation | Req/s | p50 | p99 | This PR vs it | Range over rounds | Gate |',
+          '|---|---|---:|---:|---:|---:|---:|---|',
+        ]),
   );
   for (const [scenario, { name }] of Object.entries(suite.scenarios)) {
     const rows: [string, string][] = [
@@ -266,6 +297,9 @@ export function renderMarkdown(
           cell('p50', formatMs),
           cell('p99', formatMs),
           comparison ? `**${percent(comparison.ratio)}**` : '',
+          ...(hasBase
+            ? [comparison?.baseRatio == null ? '' : `**${percent(comparison.baseRatio)}**`]
+            : []),
           comparison ? `${percent(comparison.min)} to ${percent(comparison.max)}` : '',
           comparison ? STATUS_CELL[comparison.status] : '',
         ].join(' | ')} |`,
@@ -281,6 +315,12 @@ export function renderMarkdown(
       ...(hasBase ? [baseLabel] : []),
       ...Object.values(suite.competitors),
     ].join(' or ')}. ${margin} is the noise margin, see \`benchmarks/compare/README.md\`._`,
+    ...(hasBase && Object.keys(suite.competitors).length
+      ? [
+          '',
+          `_It also fails when the ratio of this PR against ${Object.values(suite.competitors).join(' or ')} is more than ${margin} worse than the ratio of ${baseLabel} in this run. This includes pairs in \`knownBehind\`._`,
+        ]
+      : []),
   );
   if (!hasBase) {
     lines.push(
@@ -291,7 +331,7 @@ export function renderMarkdown(
   if (knownBehind) {
     lines.push(
       '',
-      `_⚠️ behind (known): \`master\` was already slower here on a GitHub runner when the pair was listed. These rows do not fail against the competitor, but they do fail when this PR is more than ${margin} slower than its base._`,
+      `_⚠️ behind (known): \`master\` was already slower here on a GitHub runner when the pair was listed. These rows do not fail only because they are behind. They do fail when this PR is more than ${margin} slower than its base, or when its lead shrank by more than ${margin} since ${baseLabel}._`,
     );
   }
   if (gate.aheadInThisRun.length) {
