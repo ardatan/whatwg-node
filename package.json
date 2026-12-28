@@ -79,7 +79,7 @@
     "puppeteer": "26.3.0",
     "qs": "6.17.2",
     "rimraf": "6.1.6",
-    "tar": "8.2.0",
+    "tar": "8.2.1",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "undici": "8.14.1",
     "vite-tsconfig-paths": "6.1.1",
@@ -89,7 +89,7 @@
     "@pulumi/pulumi": "3.283.0",
     "cookie": "2.0.2",
     "esbuild": "0.28.2",
-    "glob": "15.0.10",
+    "glob": "15.0.11",
     "lodash": "4.18.1",
     "miniflare": {
       "undici": "8.14.1",
@@ -100,7 +100,7 @@
     },
     "qs": "6.17.2",
     "sharp": "0.35.6",
-    "tar": "8.2.0",
+    "tar": "8.2.1",
     "tmp": "0.2.7",
     "undici": "8.14.1",
     "vite": "8.4.6"
