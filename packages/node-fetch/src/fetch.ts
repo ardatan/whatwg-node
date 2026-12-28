@@ -106,9 +106,12 @@ export function fetchPonyfill<TResponseJSON = any, TRequestJSON = any>(
     const response = getResponseForBlob(fetchRequest.url);
     return fakePromise(response);
   }
-  // Prefer optional undici.dispatch (Node) when available; not undici.fetch.
+  // Prefer optional undici.dispatch (Node) for HTTP(S) only; not undici.fetch.
   if (getUndici() && fetchRequest.agent == null) {
-    return fetchUndici(fetchRequest);
+    const href = fetchRequest.parsedUrl?.href ?? fetchRequest.url;
+    if (href.startsWith('http://') || href.startsWith('https://')) {
+      return fetchUndici(fetchRequest);
+    }
   }
   return fetchNodeHttp(fetchRequest);
 }

@@ -47,6 +47,26 @@ describeUndici('fetchUndiciBuffered (opt-in)', () => {
     expect(res.redirected).toBe(false);
   });
 
+  it('does not buffer Text/Event-Stream (case-insensitive)', async () => {
+    const sseServer = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'Text/Event-Stream' });
+      res.write('data: hi\n\n');
+      res.end();
+    });
+    await new Promise<void>(resolve => sseServer.listen(0, '127.0.0.1', resolve));
+    const sseUrl = `http://127.0.0.1:${(sseServer.address() as AddressInfo).port}/`;
+    try {
+      const res = await fetchPonyfill(sseUrl);
+      const reader = res.body!.getReader();
+      const { value, done } = await reader.read();
+      expect(done).toBe(false);
+      expect(new TextDecoder().decode(value)).toContain('hi');
+      reader.releaseLock();
+    } finally {
+      await new Promise<void>(resolve => sseServer.close(() => resolve()));
+    }
+  });
+
   it('decodes deflate-raw JSON bodies', async () => {
     const deflateRawServer = createServer((_req, res) => {
       const payload = Buffer.from(JSON.stringify({ raw: true }));

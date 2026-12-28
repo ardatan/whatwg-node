@@ -12,10 +12,11 @@ import { shouldRedirect } from './utils.js';
 const ENABLE_BUFFERED_KEY = Symbol.for('whatwg-node.enable-undici-buffered');
 
 function isStreamedContentType(contentType: string | undefined): boolean {
-  return (
-    !!contentType &&
-    (contentType.includes('text/event-stream') || contentType.includes('multipart/'))
-  );
+  if (!contentType) {
+    return false;
+  }
+  const base = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  return base === 'text/event-stream' || base.startsWith('multipart/');
 }
 
 function decompressor(encoding: string | undefined) {

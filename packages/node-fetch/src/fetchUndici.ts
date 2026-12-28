@@ -191,8 +191,14 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
     return fakeRejectPromise(signal.reason ?? new Error('The operation was aborted.'));
   }
 
-  const requestUrl = fetchRequest.parsedUrl || fetchRequest.url;
-  const parsedUrl = undici.parseURL(requestUrl);
+  let requestUrl: string;
+  let parsedUrl: URL;
+  try {
+    requestUrl = fetchRequest.parsedUrl || fetchRequest.url;
+    parsedUrl = undici.parseURL(requestUrl);
+  } catch (error) {
+    return fakeRejectPromise(error);
+  }
   const body = getRequestBody(fetchRequest);
   const { dispatcher, ephemeral } = getAgent();
 
@@ -245,13 +251,13 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
     }
 
     function settleReject(error: unknown) {
+      removeAbortListener?.();
       if (settled) {
         outputStream?.destroy(abortError(error, 'Request failed'));
         releaseEphemeralAgent();
         return;
       }
       settled = true;
-      removeAbortListener?.();
       releaseEphemeralAgent();
       reject(error);
     }
