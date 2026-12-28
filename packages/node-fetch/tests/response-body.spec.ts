@@ -2,7 +2,12 @@ import { Buffer } from 'node:buffer';
 import { once } from 'node:events';
 import { Agent, createServer, RequestListener, Server, ServerResponse } from 'node:http';
 import { AddressInfo } from 'node:net';
-import { Readable } from 'node:stream';
+import {
+  getDefaultHighWaterMark,
+  PassThrough,
+  Readable,
+  setDefaultHighWaterMark,
+} from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from '@jest/globals';
@@ -206,7 +211,7 @@ describe('forwardReadable', () => {
     const forwarded = forwardReadable(source, undefined);
     await setTimeout(20);
     expect(source.isPaused()).toBe(true);
-    expect(forwarded.readableLength).toBe(128 * 1024);
+    expect(forwarded.readableLength).toBe(2 * getDefaultHighWaterMark(false));
     expect(produced).toBeLessThan(total / 2);
 
     let size = 0;
@@ -215,4 +220,30 @@ describe('forwardReadable', () => {
     }
     expect(size).toBe(total * chunk.length);
   });
+
+  it.each([16 * 1024, 64 * 1024])(
+    'holds as much as a PassThrough when the default high water mark is %d',
+    async highWaterMark => {
+      const endless = () =>
+        new Readable({
+          read() {
+            this.push(Buffer.alloc(1024));
+          },
+        });
+      const previous = getDefaultHighWaterMark(false);
+      setDefaultHighWaterMark(false, highWaterMark);
+      try {
+        const sources = [endless(), endless()] as const;
+        const forwarded = forwardReadable(sources[0], undefined);
+        const passThrough = sources[1].pipe(new PassThrough());
+        await setTimeout(20);
+        expect(forwarded.readableLength).toBe(
+          passThrough.readableLength + passThrough.writableLength,
+        );
+        sources.forEach(source => source.destroy());
+      } finally {
+        setDefaultHighWaterMark(false, previous);
+      }
+    },
+  );
 });

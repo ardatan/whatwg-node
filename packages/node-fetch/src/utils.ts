@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { Readable, Writable } from 'node:stream';
+import { getDefaultHighWaterMark, Readable, Writable } from 'node:stream';
 import { PonyfillCompressionFormat } from './CompressionStream';
 
 function isHeadersInstance(obj: any): obj is Headers {
@@ -145,9 +145,6 @@ export function getSupportedFormats(): PonyfillCompressionFormat[] {
   return baseFormats;
 }
 
-/** What the writable and readable sides of a `PassThrough` hold together. */
-const FORWARD_HIGH_WATER_MARK = 128 * 1024;
-
 /**
  * Like piping into a `PassThrough`, but without the cost of its writable side and
  * transform. `src` starts to flow right away here too, so a small body that is never
@@ -155,7 +152,9 @@ const FORWARD_HIGH_WATER_MARK = 128 * 1024;
  */
 export function forwardReadable(src: Readable, signal: AbortSignal | undefined): Readable {
   const dest = new Readable({
-    highWaterMark: FORWARD_HIGH_WATER_MARK,
+    // Each side of a `PassThrough` holds the default, which is lower on Windows and can be
+    // changed by the process.
+    highWaterMark: 2 * getDefaultHighWaterMark(false),
     read() {
       src.resume();
     },
