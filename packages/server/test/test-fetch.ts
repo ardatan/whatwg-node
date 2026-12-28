@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe } from '@jest/globals';
 import { patchSymbols } from '@whatwg-node/disposablestack';
 import { createFetch } from '@whatwg-node/fetch';
 import { closeSharedUndiciAgent } from '../../node-fetch/src/fetchUndici';
-import { getUndici } from '../../node-fetch/src/getUndici';
+import { ENABLE_UNDICI_TRANSPORT_KEY, getUndici } from '../../node-fetch/src/getUndici';
 import { createServerAdapter } from '../src/createServerAdapter';
 import { FetchAPI } from '../src/types';
 
@@ -32,6 +32,7 @@ export function runTestsForEachFetchImpl(
     describeIf(undiciAvailable)('undici', () => {
       beforeAll(() => {
         (globalThis as Record<symbol, unknown>)[DISABLE_UNDICI] = false;
+        (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT_KEY] = true;
       });
       afterEach(async () => {
         if (process.env.LEAK_TEST) {
@@ -41,6 +42,7 @@ export function runTestsForEachFetchImpl(
       });
       afterAll(async () => {
         await closeSharedUndiciAgent();
+        delete (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT_KEY];
         globalThis.gc?.();
       });
       const fetchAPI = createFetch({ skipPonyfill: false });
@@ -61,6 +63,7 @@ export function runTestsForEachFetchImpl(
         httpGlobalAgent.destroy();
         httpsGlobalAgent.destroy();
         (globalThis as Record<symbol, unknown>)[DISABLE_UNDICI] = false;
+        delete (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT_KEY];
       });
       const fetchAPI = createFetch({ skipPonyfill: false });
       callback('node-http', {

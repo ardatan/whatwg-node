@@ -31,6 +31,20 @@ export type UndiciModule = {
 };
 
 const DISABLE_KEY = Symbol.for('whatwg-node.disable-undici');
+export const ENABLE_UNDICI_TRANSPORT_KEY = Symbol.for('whatwg-node.enable-undici');
+
+export function isUndiciTransportEnabled(): boolean {
+  if ((globalThis as Record<symbol, unknown>)[DISABLE_KEY]) {
+    return false;
+  }
+  if (process.env.WHATWG_NODE_DISABLE_UNDICI) {
+    return false;
+  }
+  return (
+    process.env.WHATWG_NODE_ENABLE_UNDICI === '1' ||
+    (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT_KEY] === true
+  );
+}
 const LEGACY_DISPATCHER = Symbol.for('undici.globalDispatcher.1');
 
 let cached: UndiciModule | null | undefined;
@@ -154,7 +168,10 @@ function loadUndici(): UndiciModule | null {
 }
 
 /**
- * Optional `undici` transport on Node. Tests can force the `node:http` path with
+ * Loads optional `undici` when installed. Does not imply the transport is enabled;
+ * use {@link isUndiciTransportEnabled} for that.
+ *
+ * Tests can force the `node:http` path with
  * `globalThis[Symbol.for('whatwg-node.disable-undici')] = true` or
  * `WHATWG_NODE_DISABLE_UNDICI=1` (used by WPT to keep expectation.json stable).
  */

@@ -4,7 +4,7 @@ import tls from 'node:tls';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { createEphemeralTlsCerts } from '../../server/test/test-tls-certs';
 import { fetchPonyfill } from '../src/fetch';
-import { getUndici } from '../src/getUndici';
+import { ENABLE_UNDICI_TRANSPORT_KEY, getUndici } from '../src/getUndici';
 
 const describeIf = (condition: boolean) => (condition ? describe : describe.skip);
 describeIf(
@@ -17,6 +17,7 @@ describeIf(
   let previousDefaultCaCerts: string[];
   const sessions = new Set<ServerHttp2Session>();
   beforeAll(async () => {
+    (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT_KEY] = true;
     const { caCert, serviceKey, certificate } = await createEphemeralTlsCerts();
     previousDefaultCaCerts = tls.getCACertificates('default');
     tls.setDefaultCACertificates([...previousDefaultCaCerts, caCert]);

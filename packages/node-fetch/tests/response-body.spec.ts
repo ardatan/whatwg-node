@@ -11,13 +11,16 @@ import {
 import { setTimeout } from 'node:timers/promises';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from '@jest/globals';
-import { fetchPonyfill } from '../src/fetch';
+import { runTestsForEachFetchImpl } from '../../server/test/test-fetch';
 import { forwardReadable } from '../src/utils';
 
 const describeIf = (condition: boolean) => (condition ? describe : describe.skip);
 
 // These depend on how the http client of Node reports aborts and reuses sockets.
 describeIf(!globalThis.Bun && !globalThis.Deno)('Response body of an HTTP request', () => {
+  runTestsForEachFetchImpl(
+    (_, { fetchAPI }) => {
+    const fetchPonyfill = fetchAPI.fetch;
   let server: Server | undefined;
   let agent: Agent | undefined;
   afterEach(async () => {
@@ -191,11 +194,15 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('Response body of an HTTP reques
     // With one socket, the next request waits forever if the previous one is not released.
     agent = new Agent({ keepAlive: true, maxSockets: 1 });
     for (let i = 0; i < 5; i++) {
+      // @ts-expect-error custom node agent on ponyfill RequestInit
       const response = await fetchPonyfill(url, { agent });
       expect(access ? response.body : response).not.toBeNull();
     }
     expect(connections).toBe(1);
   });
+  },
+    { noUndici: !!process.env.LEAK_TEST },
+  );
 });
 
 describe('forwardReadable', () => {

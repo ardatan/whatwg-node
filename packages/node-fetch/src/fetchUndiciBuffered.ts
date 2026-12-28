@@ -4,6 +4,7 @@ import zlib from 'node:zlib';
 import type { Dispatcher } from 'undici';
 import { fakeRejectPromise } from '@whatwg-node/promise-helpers';
 import type { BodyPonyfillInit } from './Body.js';
+import { followHttpRedirect } from './httpRedirect.js';
 import type { UndiciModule } from './getUndici.js';
 import { PonyfillRequest } from './Request.js';
 import { PonyfillResponse } from './Response.js';
@@ -73,10 +74,6 @@ function headerValue(headers: Record<string, string | string[] | undefined>, nam
   return Array.isArray(v) ? v[0] : v;
 }
 
-function maxRedirectionsFor(redirect: RequestRedirect | undefined): number {
-  return redirect === 'follow' ? 20 : 0;
-}
-
 export function canUseBufferedUndiciRequest(
   fetchRequest: PonyfillRequest,
   body: string | Buffer | Readable | null,
@@ -121,7 +118,7 @@ export function fetchUndiciBuffered<TResponseJSON = any, TRequestJSON = any>(
       body: body ?? undefined,
       signal,
       dispatcher,
-      maxRedirections: maxRedirectionsFor(fetchRequest.redirect),
+      maxRedirections: 0,
     })
     .then(async res => {
       const status = res.statusCode;
@@ -129,6 +126,15 @@ export function fetchUndiciBuffered<TResponseJSON = any, TRequestJSON = any>(
       const contentType = headerValue(resHeaders, 'content-type');
       const contentEncoding = headerValue(resHeaders, 'content-encoding');
       const location = headerValue(resHeaders, 'location');
+
+      if (fetchRequest.redirect === 'follow' && location && shouldRedirect(status)) {
+        res.body.resume();
+        releaseEphemeralAgent();
+        return followHttpRedirect(fetchRequest, location, status, req =>
+          import('./fetchUndici.js').then(m => m.fetchUndici(req)),
+        );
+      }
+
       const { redirected, url: responseUrl } = redirectMeta(requestUrl, res as { context?: { history?: URL[] } });
 
       if (fetchRequest.redirect === 'error' && location && shouldRedirect(status)) {

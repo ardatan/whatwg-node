@@ -74,6 +74,8 @@ function makeNodeHttpFetch(fetchPonyfill) {
 function makeUndiciPonyfillFetch(fetchPonyfill) {
   delete process.env.WHATWG_NODE_DISABLE_UNDICI;
   globalThis[Symbol.for('whatwg-node.disable-undici')] = false;
+  process.env.WHATWG_NODE_ENABLE_UNDICI = '1';
+  globalThis[Symbol.for('whatwg-node.enable-undici')] = true;
   return async url => {
     const res = await fetchPonyfill(url, {
       method: 'POST',

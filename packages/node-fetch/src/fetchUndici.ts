@@ -4,11 +4,19 @@ import zlib from 'node:zlib';
 import type { Dispatcher } from 'undici';
 import { fakeRejectPromise } from '@whatwg-node/promise-helpers';
 import { getHttpsCheckServerIdentity } from './checkServerIdentity.js';
+import { createEnvHttpProxyDispatcher } from './httpEnvProxy.js';
+import { followHttpRedirect } from './httpRedirect.js';
 import { getUndici } from './getUndici.js';
 import { PonyfillRequest } from './Request.js';
 import { PonyfillResponse } from './Response.js';
 import { canUseBufferedUndiciRequest, fetchUndiciBuffered } from './fetchUndiciBuffered.js';
-import { DEFAULT_ACCEPT_ENCODING, getHeadersObj, isNodeReadable, shouldRedirect } from './utils.js';
+import {
+  DEFAULT_ACCEPT_ENCODING,
+  destroyOnAbort,
+  getHeadersObj,
+  isNodeReadable,
+  shouldRedirect,
+} from './utils.js';
 
 let sharedAgent: Dispatcher | undefined;
 const ephemeralAgents = new Set<Dispatcher>();
@@ -92,22 +100,18 @@ function createComposedAgent(): Dispatcher {
     agentOpts.keepAliveTimeout = 1;
     agentOpts.keepAliveMaxTimeout = 1;
   }
-  const agent = new undici.Agent(agentOpts);
-  // dns → redirect → decompress → agent. Per-request `maxRedirections` overrides
-  // redirect (0 = manual/error passthrough, >0 = follow).
-  // Skip dns under LEAK_TEST: maxTTL:0 races with null addr records, and the
-  // cache timers can pin the Jest isolate under --detectLeaks.
+  const baseDispatcher = createEnvHttpProxyDispatcher(agentOpts) ?? new undici.Agent(agentOpts);
+  // Fetch redirect semantics are applied in fetchUndici (shared with node:http).
   const decompress = undici.interceptors.decompress({ skipErrorResponses: false });
   if (process.env.LEAK_TEST) {
-    return agent.compose(undici.interceptors.redirect(), decompress);
+    return baseDispatcher.compose(decompress);
   }
-  return agent.compose(
+  return baseDispatcher.compose(
     wrapDnsSkipBracketedIPv6(
       undici.interceptors.dns({
         maxTTL: 10 * 60 * 1000,
       }),
     ),
-    undici.interceptors.redirect(),
     decompress,
   );
 }
@@ -122,6 +126,41 @@ function toFetchRejection(error: unknown): unknown {
     return new TypeError(error.message, { cause: error });
   }
   return error;
+}
+
+function normalizeUndiciStreamError(error: unknown): Error {
+  if (!(error instanceof Error)) {
+    return new Error(String(error));
+  }
+  let current: Error | undefined = error;
+  for (let depth = 0; depth < 5 && current; depth++) {
+    const code = (current as NodeJS.ErrnoException).code;
+    if (code === 'ECONNRESET') {
+      const reset = new Error(current.message, { cause: error }) as NodeJS.ErrnoException;
+      reset.code = 'ECONNRESET';
+      return reset;
+    }
+    current = (current as Error & { cause?: Error }).cause;
+  }
+  if ((error as NodeJS.ErrnoException).code === 'UND_ERR_SOCKET') {
+    const reset = new Error(error.message, { cause: error }) as NodeJS.ErrnoException;
+    reset.code = 'ECONNRESET';
+    return reset;
+  }
+  return error;
+}
+
+function toAbortError(reason: unknown, fallbackMessage: string): Error {
+  if (reason instanceof Error && reason.name === 'AbortError') {
+    return reason;
+  }
+  const message =
+    reason instanceof Error && reason.message
+      ? reason.message
+      : fallbackMessage || 'The operation was aborted';
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
 }
 
 function getAgent(): { dispatcher: Dispatcher; ephemeral: boolean } {
@@ -166,11 +205,6 @@ function getRequestBody(fetchRequest: PonyfillRequest): string | Buffer | Readab
     : Readable.from(fetchRequest.body);
 }
 
-function maxRedirectionsFor(redirect: RequestRedirect | undefined): number {
-  // Fetch `follow` mirrors common undici/fetch defaults (20).
-  return redirect === 'follow' ? 20 : 0;
-}
-
 export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
   fetchRequest: PonyfillRequest<TRequestJSON>,
 ): Promise<PonyfillResponse<TResponseJSON>> {
@@ -198,11 +232,9 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
     return fakeRejectPromise(signal.reason ?? new Error('The operation was aborted.'));
   }
 
-  let requestUrl: string;
   let parsedUrl: URL;
   try {
-    requestUrl = fetchRequest.parsedUrl || fetchRequest.url;
-    parsedUrl = undici.parseURL(requestUrl);
+    parsedUrl = fetchRequest.parsedUrl ?? undici.parseURL(fetchRequest.url);
   } catch (error) {
     return fakeRejectPromise(error);
   }
@@ -234,6 +266,7 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
     let settled = false;
     let redirectHistory: URL[] | undefined;
     let responseEnded = false;
+    let pendingRedirect: { location: string; statusCode: number } | undefined;
     let dispatchController: Dispatcher.DispatchController | undefined;
     let removeAbortListener: (() => void) | undefined;
     let released = false;
@@ -248,13 +281,7 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
     }
 
     function abortError(reason: unknown, fallbackMessage: string): Error {
-      if (reason instanceof Error) {
-        return reason;
-      }
-      if (typeof reason === 'string' && reason) {
-        return new Error(reason);
-      }
-      return new Error(fallbackMessage);
+      return toAbortError(reason, fallbackMessage);
     }
 
     function settleReject(error: unknown) {
@@ -301,8 +328,8 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
           method: fetchRequest.method as Dispatcher.HttpMethod,
           headers,
           body: body ?? undefined,
-          // @ts-expect-error undici redirect interceptor reads this from dispatch opts
-          maxRedirections: maxRedirectionsFor(fetchRequest.redirect),
+          // @ts-expect-error undici reads maxRedirections from dispatch opts for redirect interceptor
+          maxRedirections: 0,
         },
         {
           onRequestStart(controller, context) {
@@ -322,7 +349,15 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
             const locationHeader = responseHeaders.location;
             const location = Array.isArray(locationHeader) ? locationHeader[0] : locationHeader;
 
-            // maxRedirections: 0 leaves 3xx to us for Fetch redirect: 'error' | 'manual'.
+            if (
+              fetchRequest.redirect === 'follow' &&
+              location &&
+              shouldRedirect(statusCode)
+            ) {
+              pendingRedirect = { location, statusCode };
+              return;
+            }
+
             if (fetchRequest.redirect === 'error' && location && shouldRedirect(statusCode)) {
               const redirectError = new TypeError('Redirects are not allowed');
               settleReject(redirectError);
@@ -346,11 +381,14 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
               return;
             }
 
+            if (signal) {
+              destroyOnAbort(outputStream, signal);
+            }
             outputStream.on('drain', () => {
               controller.resume();
             });
             outputStream.on('error', err => {
-              controller.abort(abortError(err, 'Response stream error'));
+              controller.abort(normalizeUndiciStreamError(err));
             });
             outputStream.on('close', () => {
               if (!responseEnded && !outputStream!.readableEnded) {
@@ -379,6 +417,9 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
             settleResolve(response);
           },
           onResponseData(controller, chunk) {
+            if (pendingRedirect) {
+              return;
+            }
             if (!outputStream) {
               return;
             }
@@ -388,6 +429,16 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
           },
           onResponseEnd() {
             responseEnded = true;
+            if (pendingRedirect) {
+              removeAbortListener?.();
+              const { location, statusCode: redirectStatus } = pendingRedirect;
+              pendingRedirect = undefined;
+              releaseEphemeralAgent();
+              followHttpRedirect(fetchRequest, location, redirectStatus, fetchUndici)
+                .then(settleResolve)
+                .catch(err => settleReject(toFetchRejection(err)));
+              return;
+            }
             removeAbortListener?.();
             outputStream?.end();
             if (!outputStream) {
@@ -395,8 +446,12 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
             }
           },
           onResponseError(_controller, error) {
-            settleReject(toFetchRejection(error));
-            outputStream?.destroy(error);
+            const rejection = normalizeUndiciStreamError(toFetchRejection(error) as Error);
+            if (outputStream) {
+              outputStream.destroy(rejection);
+            } else {
+              settleReject(rejection);
+            }
           },
         },
       );

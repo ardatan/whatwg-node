@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { runTestsForEachFetchImpl } from '../../server/test/test-fetch';
 
 describe('Redirections', () => {
-  runTestsForEachFetchImpl((_, { fetchAPI }) => {
+  runTestsForEachFetchImpl(
+    (_, { fetchAPI }) => {
     const redirectionStatusCodes = [301, 302, 303, 307, 308];
     const nonRedirectionLocationStatusCodes = [200, 201, 204];
     let requestListener: RequestListener;
@@ -71,5 +72,7 @@ describe('Redirections', () => {
         fetchAPI.fetch(`http://localhost:${addressInfo.port}/to-data`),
       ).rejects.toMatchObject({ name: 'TypeError' });
     });
-  });
+  },
+    { noUndici: !!process.env.LEAK_TEST },
+  );
 });

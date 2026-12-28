@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { fetchPonyfill } from '../src/fetch.js';
 import { closeSharedUndiciAgent } from '../src/fetchUndici.js';
+import { ENABLE_UNDICI_TRANSPORT_KEY } from '../src/getUndici.js';
 
 const describeUndici =
   process.env.WHATWG_NODE_DISABLE_UNDICI || globalThis.Bun ? describe.skip : describe;
@@ -15,6 +16,7 @@ describeUndici('fetchUndiciBuffered (opt-in)', () => {
   let url: string;
 
   beforeAll(async () => {
+    (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT_KEY] = true;
     (globalThis as Record<symbol, unknown>)[ENABLE_BUFFERED_KEY] = true;
     server = createServer((req, res) => {
       if (req.url === '/json' && req.method === 'POST') {

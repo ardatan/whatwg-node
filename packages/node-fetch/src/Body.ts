@@ -211,7 +211,9 @@ export class PonyfillBody<TJSON = any> implements Body {
     if (this._chunks) {
       return fakePromise(this._chunks);
     }
-    this._chunks ||= this._doCollectChunksFromReadableJob();
+    this._chunks ||= this._doCollectChunksFromReadableJob() as MaybePromise<
+      Uint8Array<ArrayBuffer>[]
+    >;
     return this._chunks;
   }
 
@@ -243,7 +245,7 @@ export class PonyfillBody<TJSON = any> implements Body {
       handleMaybePromise(
         () => this._collectChunksFromReadable(),
         chunks => {
-          this._blob = new PonyfillBlob(chunks, {
+          this._blob = new PonyfillBlob(chunks ?? [], {
             type: this.contentType || '',
             size: this.contentLength,
           });
@@ -425,11 +427,12 @@ export class PonyfillBody<TJSON = any> implements Body {
       handleMaybePromise(
         () => this._collectChunksFromReadable(),
         chunks => {
-          if (chunks.length === 1) {
-            this._buffer = chunks[0] as Buffer<ArrayBuffer>;
+          const parts = chunks ?? [];
+          if (parts.length === 1) {
+            this._buffer = parts[0] as Buffer<ArrayBuffer>;
             return this._buffer;
           }
-          this._buffer = Buffer.concat(chunks);
+          this._buffer = Buffer.concat(parts);
           return this._buffer;
         },
       ),
