@@ -184,7 +184,10 @@ export function renderMarkdown(
   }
   const knownBehind = gate.comparisons.filter(c => c.status === 'known-behind').length;
   if (knownBehind) {
-    lines.push('', `**⚠️ Still slower than a competitor in ${knownBehind} known comparisons**`);
+    lines.push(
+      '',
+      `**⚠️ Still slower than a competitor in ${knownBehind} known ${knownBehind === 1 ? 'comparison' : 'comparisons'}**`,
+    );
   }
   lines.push('');
 

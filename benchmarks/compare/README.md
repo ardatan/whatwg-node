@@ -24,9 +24,11 @@ try something quickly, use `BENCH_ROUNDS`, `BENCH_SLICES`, `BENCH_SLICE_MS`, `BE
 ## How it measures
 
 - A round starts one new process per contender and scenario, and warms it up for a second.
-- The contenders then take turns in ten 200 ms slices each. The order rotates.
-- Slices that ran next to each other are divided pairwise. The result is the median of the slices in
-  a round, then the median of the rounds (8 for `fetch`, 9 for `server`).
+- The contenders then take turns in 100 ms slices, 30 each per round for `fetch` and 40 for
+  `server`. The pull request and its base always run next to each other, and every second turn is
+  reversed.
+- Slices with the same index are divided pairwise. The result is the median of the slices in a
+  round, then the median of the rounds (8 for `fetch`, 9 for `server`).
 - Every scenario checks the response, so a contender cannot win by doing less.
 - `fetch` and `server` handlers use the classes of their own library, for example `Response` and
   `ReadableStream` from `@whatwg-node/fetch`, or `FastResponse` from srvx.
@@ -41,18 +43,24 @@ than 5% slower than
    lead before the first rule notices.
 
 `knownBehind` in `suites.ts` lists the pairs where `master` was already slower when the gate was
-added. They are shown as behind and only the second rule can fail them. Remove a pair once it is
-ahead. The report says when that is the case.
+added: all four `srvx` scenarios, and `undici` for the streamed 1 MB response. They are shown as
+behind and only the second rule can fail them. Remove a pair once it is ahead. The report says when
+that is the case.
 
 ## Noise margin
 
-The margin comes from comparing two builds of the same commit, on Node 26 on a 4 vCPU VM: three
-`server` runs and one `fetch` run, 17 comparisons. The results were off by 1.2% (root mean square)
-and 2.1% at most. 5% is about four times the first number.
+The margin is 5%. To see how far two equal builds can differ, compare a commit with itself: the
+`base` rows of a pull request that does not touch `packages` show exactly that.
 
-That is a small sample, and `fetch` rests on a single run. The first run on a GitHub runner was
-noisier: 3.0% (root mean square) and 7.6% at most over 9 comparisons of equal builds. So 5% can fail
-a pull request that changes nothing, and the value still has to be settled.
+| Where                                   | Comparisons | Root mean square | Largest |
+| --------------------------------------- | ----------: | ---------------: | ------: |
+| 4 vCPU VM, 3 `server` and 1 `fetch` run |          17 |             1.2% |    2.1% |
+| GitHub runner, 1 run of each            |           9 |             3.0% |    7.6% |
 
-The comment shows the range over the rounds, and the raw samples are in the workflow artifact. Use
-them to check the margin: a pull request that does not touch `packages` compares two equal builds.
+Both rows used ten 200 ms slices per round. The runner result was too noisy for a 5% margin. Nearly
+all of its noise came from differences between slices and little from differences between processes,
+because the CPU changes speed within a few hundred milliseconds. That is why a round now has three
+to four times as many slices of half the length. The margin itself did not change.
+
+If the gate fails on equal builds, look at the raw samples in the workflow artifact and reduce the
+noise. Do not rerun until it passes.

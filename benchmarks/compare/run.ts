@@ -15,8 +15,7 @@ const baseDir = process.env.BENCH_BASE_DIR && resolve(process.env.BENCH_BASE_DIR
 
 const envNumber = (name: string, fallback: number) => Number(process.env[name] || fallback);
 const warmupMs = envNumber('BENCH_WARMUP_MS', 1000);
-const sliceMs = envNumber('BENCH_SLICE_MS', 200);
-const slices = envNumber('BENCH_SLICES', 10);
+const sliceMs = envNumber('BENCH_SLICE_MS', 100);
 
 interface Contender {
   id: string;
@@ -37,6 +36,9 @@ interface Running {
 interface Suite {
   contenders: Contender[];
   scenarios: string[];
+  rounds: number;
+  /** Slices per contender in a round. As many as fit in a CI job of 15 minutes. */
+  slices: number;
   /** Start a contender in a fresh process. */
   start(contender: Contender, scenario: string): Promise<Running>;
   stop?(): Promise<void>;
@@ -49,6 +51,8 @@ async function createFetchSuite(): Promise<Suite> {
   return {
     contenders: [...ours, { id: 'undici' }, { id: 'native' }],
     scenarios: Object.keys(fetchScenarios),
+    rounds: 8,
+    slices: 30,
     async start({ id, root }, scenario) {
       const child = new Child('./fetch/client.ts', [id, scenario, origin, root ?? '']);
       await child.receive();
@@ -110,6 +114,8 @@ async function createServerSuite(): Promise<Suite> {
   return {
     contenders: [...ours, { id: 'srvx' }],
     scenarios: Object.keys(serverScenarios),
+    rounds: 9,
+    slices: 40,
     async start({ id, root }, scenarioId) {
       const scenario = serverScenarios[scenarioId]!;
       const child = new Child('./server/target.ts', [id, scenarioId, root ?? '']);
@@ -138,9 +144,25 @@ if (suiteName !== 'fetch' && suiteName !== 'server') {
 const suite = await (suiteName === 'fetch' ? createFetchSuite() : createServerSuite());
 const only = process.env.BENCH_SCENARIOS?.split(',');
 const { contenders } = suite;
+const rounds = envNumber('BENCH_ROUNDS', suite.rounds);
+const slices = envNumber('BENCH_SLICES', suite.slices);
 const scenarios = suite.scenarios.filter(id => !only || only.includes(id));
-// Each contender takes each position in the order equally often.
-const rounds = Math.ceil(envNumber('BENCH_ROUNDS', 8) / contenders.length) * contenders.length;
+
+/**
+ * The PR and the base always run next to each other, because that comparison has the
+ * least room for noise. Every second turn is reversed, so neither of them gains from
+ * running later while the JIT is still improving. The competitors move around them.
+ */
+function turnOrder(round: number, slice: number): number[] {
+  const turn = round + (slice >> 1);
+  const own = ours.map((_, i) => i);
+  const others = contenders.slice(own.length).map((_, i, all) => {
+    return own.length + ((turn + i) % all.length);
+  });
+  const before = turn % (others.length + 1);
+  const order = [...others.slice(0, before), ...own, ...others.slice(before)];
+  return slice % 2 ? order.reverse() : order;
+}
 
 /**
  * Every scenario and round gets new processes. JIT and heap state left by another
@@ -159,8 +181,7 @@ async function measureRound(scenario: string, round: number): Promise<Sample[][]
     }
     const taken = running.map((): Sample[] => []);
     for (let slice = 0; slice < slices; slice++) {
-      for (let i = 0; i < running.length; i++) {
-        const position = (round + slice + i) % running.length;
+      for (const position of turnOrder(round, slice)) {
         taken[position]!.push(await running[position]!.drive(sliceMs));
       }
     }

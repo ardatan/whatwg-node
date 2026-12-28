@@ -16,7 +16,7 @@ export const suites: Record<SuiteName, SuiteDefinition> = {
       undici: `undici ${devDependencies['undici']}`,
       native: 'Node `globalThis.fetch`',
     },
-    knownBehind: [],
+    knownBehind: ['get-large-streamed/undici'],
   },
   server: {
     title: '`@whatwg-node/server` vs srvx',
