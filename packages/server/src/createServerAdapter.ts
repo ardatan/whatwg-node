@@ -18,8 +18,10 @@ import {
   type ServerAdapterInitialContext,
 } from './types.js';
 import {
+  cancelUnsentResponseBody,
   completeAssign,
   createCustomAbortControllerSignal,
+  discardUnreadNodeRequestBody,
   ensureDisposableStackRegisteredForTerminateEvents,
   handleAbortSignalAndPromiseResponse,
   handleErrorFromRequestHandler,
@@ -36,6 +38,7 @@ import {
   sendNodeResponse,
 } from './utils.js';
 import {
+  discardUnreadUWSRequestBody,
   fakePromise,
   getRequestFromUWSRequest,
   isUWSResponse,
@@ -89,7 +92,6 @@ const nativeFetchAPI: FetchAPI = {
   TextEncoderStream: globalThis.TextEncoderStream,
   Blob: globalThis.Blob,
   File: globalThis.File,
-  crypto: globalThis.crypto,
   btoa: globalThis.btoa,
   TextEncoder: globalThis.TextEncoder,
   TextDecoder: globalThis.TextDecoder,
@@ -133,10 +135,14 @@ function createServerAdapter<
     if (req.constructor === expectedFetchAPI.Request) {
       return expectedFetchAPI;
     }
-    if (req.constructor === globalThis.Request) {
+    // Subclasses and Proxies (Next.js `NextRequest` / `proxyNextRequest`) are still
+    // platform Requests. Constructor identity misses both; `instanceof` follows the
+    // prototype chain, including a Proxy's getPrototypeOf. PonyfillRequest does not
+    // extend the platform Request, and the constructor check above keeps exact
+    // ponyfill instances on the ponyfill API.
+    if (globalThis.Request != null && req instanceof globalThis.Request) {
       return nativeFetchAPI;
     }
-    // TODO: This might need a normalization later, but for now return the ponyfill
     return expectedFetchAPI;
   }
   const givenHandleRequest =
@@ -326,7 +332,19 @@ function createServerAdapter<
       nodeResponse,
       useCustomAbortCtrl,
     );
-    return handleRequest(request, serverContext, expectedFetchAPI);
+    return handleMaybePromise(
+      () => handleRequest(request, serverContext, expectedFetchAPI),
+      response => {
+        // Framework integrations (Fastify/Koa/Hapi) send the Response themselves; still discard
+        // unread Node request bytes so keep-alive is not blocked after early endResponse.
+        discardUnreadNodeRequestBody(nodeRequest, response, request);
+        return response;
+      },
+      err => {
+        discardUnreadNodeRequestBody(nodeRequest);
+        throw err;
+      },
+    );
   }
 
   function requestListener(
@@ -402,6 +420,9 @@ function createServerAdapter<
         ),
       response => {
         if (!controller.signal.aborted && !resEnded) {
+          // If the handler never touched the body, drop buffered upload chunks before writing
+          // so long-lived / streaming responses do not retain an unread body in memory.
+          discardUnreadUWSRequestBody(request);
           return handleMaybePromise(
             () => sendResponseToUwsOpts(res, response, controller, expectedFetchAPI),
             r => r,
@@ -410,6 +431,7 @@ function createServerAdapter<
             },
           );
         }
+        cancelUnsentResponseBody(response);
       },
     );
   }

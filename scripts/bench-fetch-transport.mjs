@@ -113,9 +113,8 @@ async function benchmarkScenario(name, serverOpts, concurrency, iterations, tran
     for (let i = 0; i < 30; i++) await fn(url);
     gc();
     const times = await runBatch(fn, { url, concurrency, iterations });
-    const totalReqs = concurrency * iterations;
     const medMs = median(times);
-    results[label] = { reqPerSec: (totalReqs / medMs) * 1000 };
+    results[label] = { reqPerSec: (concurrency / medMs) * 1000 };
   }
   await close();
   return { name, concurrency, results };

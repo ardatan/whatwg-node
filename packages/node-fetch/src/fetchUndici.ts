@@ -97,8 +97,9 @@ function createComposedAgent(): Dispatcher {
   // redirect (0 = manual/error passthrough, >0 = follow).
   // Skip dns under LEAK_TEST: maxTTL:0 races with null addr records, and the
   // cache timers can pin the Jest isolate under --detectLeaks.
+  const decompress = undici.interceptors.decompress({ skipErrorResponses: false });
   if (process.env.LEAK_TEST) {
-    return agent.compose(undici.interceptors.redirect(), undici.interceptors.decompress());
+    return agent.compose(undici.interceptors.redirect(), decompress);
   }
   return agent.compose(
     wrapDnsSkipBracketedIPv6(
@@ -107,8 +108,13 @@ function createComposedAgent(): Dispatcher {
       }),
     ),
     undici.interceptors.redirect(),
-    undici.interceptors.decompress(),
+    decompress,
   );
+}
+
+function stripWireBodyHeaders(headers: Record<string, string | string[] | undefined>) {
+  delete headers['content-encoding'];
+  delete headers['content-length'];
 }
 
 function getAgent(): { dispatcher: Dispatcher; ephemeral: boolean } {
@@ -213,7 +219,8 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
   return new Promise<PonyfillResponse<TResponseJSON>>((resolve, reject) => {
     let outputStream: PassThrough | undefined;
     let settled = false;
-    let redirectHistoryLength = 0;
+    let redirectHistory: URL[] | undefined;
+    let responseEnded = false;
     let dispatchController: Dispatcher.DispatchController | undefined;
     let removeAbortListener: (() => void) | undefined;
     let released = false;
@@ -288,7 +295,7 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
           onRequestStart(controller, context) {
             dispatchController = controller;
             if (Array.isArray(context?.history)) {
-              redirectHistoryLength = context.history.length;
+              redirectHistory = context.history as URL[];
             }
             if (signal?.aborted) {
               controller.abort(abortError(signal.reason, 'The operation was aborted.'));
@@ -310,8 +317,12 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
               return;
             }
 
-            outputStream =
-              createDeflateRawFallback(responseHeaders['content-encoding']) || new PassThrough();
+            const rawDeflate = createDeflateRawFallback(responseHeaders['content-encoding']);
+            outputStream = rawDeflate || new PassThrough();
+            const responseHeadersOut = { ...responseHeaders } as Record<string, string>;
+            if (rawDeflate) {
+              stripWireBodyHeaders(responseHeadersOut);
+            }
 
             // Response may already be resolved; still honor later aborts.
             if (signal?.aborted) {
@@ -329,32 +340,29 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
               controller.abort(abortError(err, 'Response stream error'));
             });
             outputStream.on('close', () => {
+              if (!responseEnded && !outputStream!.readableEnded) {
+                dispatchController?.abort(new Error('Response body closed'));
+              }
               releaseEphemeralAgent();
             });
-            if (ephemeral) {
-              // Leak tests often leave bodies unread; resume so the socket can
-              // finish and the ephemeral agent can be destroyed.
-              queueMicrotask(() => {
-                if (!outputStream!.destroyed && outputStream!.listenerCount('data') === 0) {
-                  outputStream!.resume();
-                }
-              });
-            }
             let statusText = statusMessage || STATUS_CODES[statusCode];
             if (statusText == null) {
               statusText = '';
             }
 
+            const redirected = (redirectHistory?.length ?? 0) > 1;
+            const responseUrl =
+              redirectHistory && redirectHistory.length > 0
+                ? redirectHistory[redirectHistory.length - 1]!.href
+                : fetchRequest.url;
             const response = new PonyfillResponse(outputStream, {
               status: statusCode,
               statusText,
-              headers: responseHeaders as Record<string, string>,
-              url: fetchRequest.url,
+              headers: rawDeflate ? responseHeadersOut : (responseHeaders as Record<string, string>),
+              url: responseUrl,
               signal,
             });
-            if (redirectHistoryLength > 0) {
-              response.redirected = true;
-            }
+            response.redirected = redirected;
             settleResolve(response);
           },
           onResponseData(controller, chunk) {
@@ -366,6 +374,7 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
             }
           },
           onResponseEnd() {
+            responseEnded = true;
             removeAbortListener?.();
             outputStream?.end();
             if (!outputStream) {

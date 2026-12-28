@@ -6,7 +6,8 @@ const kFakePromise = Symbol.for('@whatwg-node/promise-helpers/FakePromise');
 export function isPromise<T>(value: MaybePromise<T>): value is Promise<T>;
 export function isPromise<T>(value: MaybePromiseLike<T>): value is PromiseLike<T>;
 export function isPromise<T>(value: MaybePromiseLike<T>): value is PromiseLike<T> {
-  return (value as any)?.then != null;
+  const maybePromise = value as any;
+  return typeof maybePromise?.then === 'function';
 }
 
 export function isActualPromise<T>(value: MaybePromiseLike<T>): value is Promise<T> {
@@ -32,13 +33,185 @@ export function handleMaybePromise<TInput, TOutput>(
   outputErrorFactory?: (err: any) => MaybePromiseLike<TOutput>,
   finallyFactory?: () => MaybePromiseLike<void>,
 ): MaybePromiseLike<TOutput> {
-  let result$ = fakePromise().then(inputFactory).then(outputSuccessFactory, outputErrorFactory);
-
+  // When a finally callback is present, keep the fake-promise chain so cleanup
+  // semantics stay identical (including async finally and success/error throws).
   if (finallyFactory) {
+    let result$ = fakePromise().then(inputFactory).then(outputSuccessFactory, outputErrorFactory);
     result$ = result$.finally(finallyFactory);
+    return unfakePromise(result$);
   }
 
-  return unfakePromise(result$);
+  // Sync-friendly path: call the factories directly when the input is not a
+  // thenable, so hot callers avoid allocating temporary fake-promise wrappers.
+  // onError still only handles inputFactory failures / rejected inputs, and
+  // thenable-detection failures (e.g. a throwing `then` getter), matching the
+  // previous fake-promise chain. Success-factory throws are not routed to
+  // onError (same as Promise#then(success, onError)).
+  let input: MaybePromiseLike<TInput>;
+  let inputIsPromise: boolean;
+  try {
+    // Match fakePromise().then(inputFactory): the resolved undefined is passed
+    // through, so factories that inspect arguments.length still see one argument.
+    input = (inputFactory as (value: undefined) => MaybePromiseLike<TInput>)(undefined);
+    // Keep thenable detection inside this boundary: accessing `then` can throw.
+    inputIsPromise = isPromise(input);
+  } catch (err) {
+    if (!outputErrorFactory) {
+      throw err;
+    }
+    const output = outputErrorFactory(err);
+    return isPromise(output) ? unfakePromise(fakePromise(output)) : output;
+  }
+
+  if (!inputIsPromise) {
+    const output = outputSuccessFactory(input as TInput);
+    return isPromise(output) ? unfakePromise(fakePromise(output)) : output;
+  }
+
+  return unfakePromise(fakePromise(input).then(outputSuccessFactory, outputErrorFactory));
+}
+
+/**
+ * Resolved fake-promise instances share one hidden class: methods live on the
+ * prototype instead of as own properties of a fresh object literal each call.
+ */
+class FakePromise<T = unknown> implements Promise<T> {
+  __fakePromiseValue: T;
+  // Brand checked by unfakePromise / isFakePromise
+  [kFakePromise]: 'resolved';
+
+  constructor(value: T) {
+    this.__fakePromiseValue = value;
+    this[kFakePromise] = 'resolved';
+  }
+
+  then<TResult1 = T, TResult2 = never>(
+    onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | null,
+    _onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null,
+  ): Promise<TResult1 | TResult2> {
+    if (onfulfilled) {
+      try {
+        return fakePromise(onfulfilled(this.__fakePromiseValue)) as Promise<TResult1 | TResult2>;
+      } catch (err) {
+        return fakeRejectPromise(err);
+      }
+    }
+    return this as unknown as Promise<TResult1 | TResult2>;
+  }
+
+  catch<TResult = never>(
+    _onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | null,
+  ): Promise<T | TResult> {
+    return this as unknown as Promise<T | TResult>;
+  }
+
+  finally(onfinally?: (() => void) | null): Promise<T> {
+    if (onfinally) {
+      try {
+        const value = this.__fakePromiseValue;
+        return fakePromise(onfinally()).then(
+          () => value,
+          () => value,
+        ) as Promise<T>;
+      } catch (err) {
+        return fakeRejectPromise(err);
+      }
+    }
+    return this;
+  }
+
+  get [Symbol.toStringTag]() {
+    return 'Promise';
+  }
+}
+
+/**
+ * Rejected fake-promise instances - same shared-prototype rationale as
+ * {@link FakePromise}.
+ */
+class FakeRejectPromise<T = never> implements Promise<T> {
+  __fakeRejectError: unknown;
+  [kFakePromise]: 'rejected';
+
+  constructor(error: unknown) {
+    this.__fakeRejectError = error;
+    this[kFakePromise] = 'rejected';
+  }
+
+  then<TResult1 = T, TResult2 = never>(
+    _onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | null,
+    onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null,
+  ): Promise<TResult1 | TResult2> {
+    if (onrejected) {
+      try {
+        return fakePromise(onrejected(this.__fakeRejectError)) as Promise<TResult1 | TResult2>;
+      } catch (err) {
+        return fakeRejectPromise(err);
+      }
+    }
+    return this as unknown as Promise<TResult1 | TResult2>;
+  }
+
+  catch<TResult = never>(
+    onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | null,
+  ): Promise<T | TResult> {
+    if (onrejected) {
+      try {
+        return fakePromise(onrejected(this.__fakeRejectError)) as Promise<T | TResult>;
+      } catch (err) {
+        return fakeRejectPromise(err);
+      }
+    }
+    return this as unknown as Promise<T | TResult>;
+  }
+
+  finally(onfinally?: (() => void) | null): Promise<T> {
+    if (onfinally) {
+      try {
+        onfinally();
+      } catch (err) {
+        return fakeRejectPromise(err);
+      }
+    }
+    return this;
+  }
+
+  get [Symbol.toStringTag]() {
+    return 'Promise';
+  }
+}
+
+/**
+ * Thin wrapper around a foreign thenable so method shapes stay on a shared
+ * prototype (same V8 rationale as {@link FakePromise}).
+ */
+class ThenableFakePromise<T = unknown> implements Promise<T> {
+  private _thenable: PromiseLike<T>;
+
+  constructor(thenable: PromiseLike<T>) {
+    this._thenable = thenable;
+  }
+
+  then<TResult1 = T, TResult2 = never>(
+    onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | null,
+    onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null,
+  ): Promise<TResult1 | TResult2> {
+    return fakePromise(this._thenable.then(onfulfilled, onrejected));
+  }
+
+  catch<TResult = never>(
+    onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | null,
+  ): Promise<T | TResult> {
+    return fakePromise(this._thenable.then(res => res, onrejected));
+  }
+
+  finally(onfinally?: (() => void) | null): Promise<T> {
+    return fakePromise(onfinally ? promiseLikeFinally(this._thenable, onfinally) : this._thenable);
+  }
+
+  get [Symbol.toStringTag]() {
+    return 'Promise';
+  }
 }
 
 export function fakePromise<T>(value: MaybePromise<T>): Promise<T>;
@@ -50,47 +223,12 @@ export function fakePromise<T>(value: MaybePromiseLike<T>): Promise<T> {
   }
 
   if (isPromise(value)) {
-    return {
-      then: (resolve, reject) => fakePromise(value.then(resolve, reject)),
-      catch: reject => fakePromise(value.then(res => res, reject)),
-      finally: cb => fakePromise(cb ? promiseLikeFinally(value, cb) : value),
-      [Symbol.toStringTag]: 'Promise',
-    };
+    return new ThenableFakePromise(value) as Promise<T>;
   }
 
-  // Write a fake promise to avoid the promise constructor
-  // being called with `new Promise` in the browser.
-  return {
-    then(resolve) {
-      if (resolve) {
-        try {
-          return fakePromise(resolve(value));
-        } catch (err) {
-          return fakeRejectPromise(err);
-        }
-      }
-      return this;
-    },
-    catch() {
-      return this;
-    },
-    finally(cb) {
-      if (cb) {
-        try {
-          return fakePromise(cb()).then(
-            () => value,
-            () => value,
-          );
-        } catch (err) {
-          return fakeRejectPromise(err);
-        }
-      }
-      return this;
-    },
-    [Symbol.toStringTag]: 'Promise',
-    __fakePromiseValue: value,
-    [kFakePromise]: 'resolved',
-  } as Promise<T>;
+  // Avoid `new Promise` for already-resolved values; shared prototype keeps a
+  // stable V8 hidden class across hot sync call sites.
+  return new FakePromise(value as T) as Promise<T>;
 }
 
 export interface DeferredPromise<T = void> {
@@ -164,41 +302,7 @@ export function iterateAsync<TInput, TOutput>(
 }
 
 export function fakeRejectPromise<T>(error: unknown): Promise<T> {
-  return {
-    then(_resolve, reject) {
-      if (reject) {
-        try {
-          return fakePromise(reject(error));
-        } catch (err) {
-          return fakeRejectPromise(err);
-        }
-      }
-      return this;
-    },
-    catch(reject: (error: unknown) => any) {
-      if (reject) {
-        try {
-          return fakePromise(reject(error));
-        } catch (err) {
-          return fakeRejectPromise(err);
-        }
-      }
-      return this;
-    },
-    finally(cb) {
-      if (cb) {
-        try {
-          cb();
-        } catch (err) {
-          return fakeRejectPromise(err);
-        }
-      }
-      return this;
-    },
-    __fakeRejectError: error,
-    [Symbol.toStringTag]: 'Promise',
-    [kFakePromise]: 'rejected',
-  } as Promise<never>;
+  return new FakeRejectPromise(error) as Promise<T>;
 }
 
 /**

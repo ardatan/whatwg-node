@@ -1,8 +1,9 @@
 import { STATUS_CODES } from 'node:http';
-import { pipeline, type Readable } from 'node:stream';
+import { pipeline, Readable, type Readable as ReadableType } from 'node:stream';
 import zlib from 'node:zlib';
 import type { Dispatcher } from 'undici';
 import { fakeRejectPromise } from '@whatwg-node/promise-helpers';
+import type { BodyPonyfillInit } from './Body.js';
 import type { UndiciModule } from './getUndici.js';
 import { PonyfillRequest } from './Request.js';
 import { PonyfillResponse } from './Response.js';
@@ -39,6 +40,31 @@ function decompressor(encoding: string | undefined) {
 function stripWireBodyHeaders(headers: Record<string, string | string[] | undefined>) {
   delete headers['content-encoding'];
   delete headers['content-length'];
+}
+
+function inflateBufferedBytes(bytes: Buffer, contentEncoding: string | undefined): Promise<Buffer> {
+  const dec = decompressor(contentEncoding);
+  if (!dec) {
+    return Promise.resolve(bytes);
+  }
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    Readable.from(bytes)
+      .pipe(dec)
+      .on('data', chunk => chunks.push(chunk as Buffer))
+      .on('end', () => resolve(Buffer.concat(chunks)))
+      .on('error', reject);
+  });
+}
+
+function redirectMeta(
+  fetchRequestUrl: string,
+  res: { context?: { history?: URL[] } },
+): { redirected: boolean; url: string } {
+  const history = res.context?.history;
+  const redirected = (history?.length ?? 0) > 1;
+  const url = history?.length ? history[history.length - 1]!.href : fetchRequestUrl;
+  return { redirected, url };
 }
 
 function headerValue(headers: Record<string, string | string[] | undefined>, name: string): string | undefined {
@@ -102,9 +128,7 @@ export function fetchUndiciBuffered<TResponseJSON = any, TRequestJSON = any>(
       const contentType = headerValue(resHeaders, 'content-type');
       const contentEncoding = headerValue(resHeaders, 'content-encoding');
       const location = headerValue(resHeaders, 'location');
-      const redirected =
-        Array.isArray((res as { context?: { history?: unknown[] } }).context?.history) &&
-        ((res as { context?: { history?: unknown[] } }).context?.history?.length ?? 0) > 0;
+      const { redirected, url: responseUrl } = redirectMeta(requestUrl, res as { context?: { history?: URL[] } });
 
       if (fetchRequest.redirect === 'error' && location && shouldRedirect(status)) {
         res.body.resume();
@@ -117,7 +141,7 @@ export function fetchUndiciBuffered<TResponseJSON = any, TRequestJSON = any>(
           status,
           statusText: STATUS_CODES[status] ?? '',
           headers: resHeaders as Record<string, string>,
-          url: fetchRequest.url,
+          url: responseUrl,
           signal,
         });
         response.redirected = redirected;
@@ -125,21 +149,29 @@ export function fetchUndiciBuffered<TResponseJSON = any, TRequestJSON = any>(
         return response;
       }
 
-      let responseBody: Buffer | Readable | null;
+      let responseBody: Buffer | ReadableType | null;
       if (isStreamedContentType(contentType)) {
         const stream = decompressor(contentEncoding);
-        responseBody = stream ? pipeline(res.body, stream, () => {}) : (res.body as Readable);
+        if (stream) {
+          stripWireBodyHeaders(resHeaders);
+          responseBody = pipeline(res.body, stream, () => {}) as unknown as ReadableType;
+        } else {
+          responseBody = res.body as ReadableType;
+        }
       } else {
-        const bytes = await res.body.bytes();
-        responseBody = Buffer.from(bytes);
+        let bytes: Buffer = Buffer.from(await res.body.bytes());
+        if (contentEncoding === 'deflate-raw' || contentEncoding === 'x-deflate-raw') {
+          bytes = await inflateBufferedBytes(bytes, contentEncoding);
+        }
+        responseBody = bytes as Buffer<ArrayBuffer>;
         stripWireBodyHeaders(resHeaders);
       }
 
-      const response = new PonyfillResponse(responseBody, {
+      const response = new PonyfillResponse(responseBody as BodyPonyfillInit, {
         status,
         statusText: STATUS_CODES[status] ?? '',
         headers: resHeaders as Record<string, string>,
-        url: fetchRequest.url,
+        url: responseUrl,
         signal,
       });
       response.redirected = redirected;

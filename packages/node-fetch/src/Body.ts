@@ -1,11 +1,12 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
 import { addAbortSignal, Readable } from 'node:stream';
 import { Busboy, BusboyFileStream } from '@fastify/busboy';
 import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
 import { hasArrayBufferMethod, hasBufferMethod, hasBytesMethod, PonyfillBlob } from './Blob.js';
 import { PonyfillFile } from './File.js';
-import { getStreamFromFormData, PonyfillFormData } from './FormData.js';
+import { getStreamFromFormData, PonyfillFormData, unescapeFormDataName } from './FormData.js';
 import { PonyfillReadableStream } from './ReadableStream.js';
 import { fakePromise, isArrayBufferView } from './utils.js';
 
@@ -69,6 +70,8 @@ export class PonyfillBody<TJSON = any> implements Body {
 
   private _bodyFactory: () => PonyfillReadableStream<Uint8Array> | null = () => null;
   private _generatedBody: PonyfillReadableStream<Uint8Array> | null = null;
+  private _bodyProxy: PonyfillReadableStream<Uint8Array<ArrayBuffer>> | null = null;
+  private _bodyProxyReadable: Readable | null = null;
   private _buffer?: Buffer<ArrayBuffer> | undefined;
   _signal?: AbortSignal | undefined;
 
@@ -117,7 +120,12 @@ export class PonyfillBody<TJSON = any> implements Body {
     if (_body != null) {
       const ponyfillReadableStream = _body;
       const readable = _body.readable;
-      return new Proxy(_body.readable as any, {
+      // Reuse the Proxy while the underlying Node readable is unchanged;
+      // recreating it on every `body` access allocates a new Proxy + trap.
+      if (this._bodyProxy != null && this._bodyProxyReadable === readable) {
+        return this._bodyProxy;
+      }
+      const proxy = new Proxy(_body.readable as any, {
         get(_, prop) {
           if (prop in ponyfillReadableStream) {
             const ponyfillReadableStreamProp: any = (ponyfillReadableStream as any)[prop];
@@ -134,7 +142,10 @@ export class PonyfillBody<TJSON = any> implements Body {
             return readableProp;
           }
         },
-      });
+      }) as PonyfillReadableStream<Uint8Array<ArrayBuffer>>;
+      this._bodyProxy = proxy;
+      this._bodyProxyReadable = readable;
+      return proxy;
     }
     return null;
   }
@@ -257,6 +268,7 @@ export class PonyfillBody<TJSON = any> implements Body {
       ...this.options.formDataLimits,
       ...opts?.formDataLimits,
     };
+    const decodeMultipartNames = isMultipartFormData(this.contentType);
     return new Promise((resolve, reject) => {
       const stream = this.body?.readable;
       if (!stream) {
@@ -318,7 +330,7 @@ export class PonyfillBody<TJSON = any> implements Body {
             new Error(`Field value size exceeded: ${formDataLimits?.fieldSize} bytes`),
           );
         }
-        this._formData!.set(name, value);
+        this._formData!.set(decodeParsedFormDataName(name, decodeMultipartNames), value);
       });
 
       bb.on('file', (name, fileStream, filename, _transferEncoding, mimeType) => {
@@ -336,8 +348,12 @@ export class PonyfillBody<TJSON = any> implements Body {
             complete(new Error(`File size limit exceeded: ${formDataLimits?.fileSize} bytes`));
           }
           currFile = null;
-          const file = new PonyfillFile(chunks, filename, { type: mimeType });
-          this._formData!.set(name, file);
+          const fileName =
+            typeof filename === 'string'
+              ? decodeParsedFormDataName(filename, decodeMultipartNames)
+              : filename;
+          const file = new PonyfillFile(chunks, fileName, { type: mimeType });
+          this._formData!.set(decodeParsedFormDataName(name, decodeMultipartNames), file);
         });
       });
 
@@ -448,7 +464,9 @@ export class PonyfillBody<TJSON = any> implements Body {
       return fakePromise(this._text);
     }
     return this.buffer().then(buffer => {
-      this._text = buffer.toString('utf-8');
+      // UTF-8 decode skips a leading byte order mark
+      const start = buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf ? 3 : 0;
+      this._text = buffer.toString('utf-8', start);
       return this._text;
     });
   }
@@ -569,7 +587,8 @@ function processBodyInit(bodyInit: BodyPonyfillInit | null): {
     };
   }
   if (isFormData(bodyInit)) {
-    const boundary = Math.random().toString(36).substr(2);
+    // It always has the same length, so a FormData body keeps its size when it is sent again
+    const boundary = randomUUID();
     const contentType = `multipart/form-data; boundary=${boundary}`;
     return {
       bodyType: BodyInitType.FormData,
@@ -604,6 +623,14 @@ function processBodyInit(bodyInit: BodyPonyfillInit | null): {
   }
 
   throw new Error('Unknown body type');
+}
+
+function isMultipartFormData(contentType: string | null): boolean {
+  return contentType?.split(';', 1)[0].trim().toLowerCase() === 'multipart/form-data';
+}
+
+function decodeParsedFormDataName(name: string, decodeMultipartNames: boolean): string {
+  return decodeMultipartNames && typeof name === 'string' ? unescapeFormDataName(name) : name;
 }
 
 function isFormData(value: any): value is FormData {

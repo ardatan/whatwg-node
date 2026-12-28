@@ -138,6 +138,27 @@ describe('Form Data', () => {
     expect(err).toBeInstanceOf(Error);
     expect(err).toHaveProperty('message', 'File size limit exceeded: 1 bytes');
   });
+  it('encodes FormData with a fixed-length boundary', async () => {
+    const formData = new PonyfillFormData();
+    formData.append('name', 'value');
+    const first = new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: formData,
+    });
+    const second = new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: formData,
+    });
+    const firstText = await first.text();
+    const secondText = await second.text();
+    const firstBoundary = first.headers.get('content-type')?.split('boundary=')[1];
+    const secondBoundary = second.headers.get('content-type')?.split('boundary=')[1];
+
+    expect(firstBoundary).toHaveLength(36);
+    expect(secondBoundary).toHaveLength(36);
+    expect(firstBoundary).not.toBe(secondBoundary);
+    expect(Buffer.byteLength(firstText)).toBe(Buffer.byteLength(secondText));
+  });
   it('support native Blob', async () => {
     const formData = new PonyfillFormData();
     const blob = new NodeBlob(['Hello world!'], { type: 'text/plain' });
@@ -166,4 +187,312 @@ describe('Form Data', () => {
       expect(requestText).toContain(`Hello world!`);
     });
   }
+
+  it('escapes CR, LF and quotes in multipart field names and filenames', async () => {
+    const formData = new PonyfillFormData();
+    formData.append('say "hello"\r\nagain', 'value');
+    formData.append(
+      'upload',
+      new PonyfillFile(['file-body'], 'a"b\r\nc.txt', { type: 'text/plain' }),
+    );
+    const request = new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: formData,
+    });
+    const requestText = await request.text();
+
+    expect(requestText).toContain(
+      'Content-Disposition: form-data; name="say %22hello%22%0D%0Aagain"',
+    );
+    expect(requestText).toContain(
+      'Content-Disposition: form-data; name="upload"; filename="a%22b%0D%0Ac.txt"',
+    );
+    expect(requestText).not.toContain('name="say "hello""');
+    expect(requestText).not.toContain('filename="a"b');
+  });
+
+  it('round-trips escaped field names and filenames through formData()', async () => {
+    const formData = new PonyfillFormData();
+    const fieldName = 'say "hello"';
+    const fileName = 'a"b.txt';
+    formData.append(fieldName, 'value');
+    formData.append('upload', new PonyfillFile(['file-body'], fileName, { type: 'text/plain' }));
+
+    const serialized = new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: formData,
+    });
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: await serialized.text(),
+      headers: {
+        'content-type': serialized.headers.get('content-type')!,
+      },
+    }).formData();
+
+    expect(parsed.get(fieldName)).toBe('value');
+    const file = parsed.get('upload') as File;
+    expect(file.name).toBe(fileName);
+    expect(await file.text()).toBe('file-body');
+  });
+
+  it('decodes %22, %0D and %0A in parsed multipart names', async () => {
+    const body =
+      '--B\r\n' +
+      'Content-Disposition: form-data; name="say%20%22hi%22"\r\n' +
+      '\r\n' +
+      'value\r\n' +
+      '--B\r\n' +
+      'Content-Disposition: form-data; name="upload"; filename="a%22b%0D%0Ac.txt"\r\n' +
+      'Content-Type: text/plain\r\n' +
+      '\r\n' +
+      'file-body\r\n' +
+      '--B--\r\n';
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=B',
+      },
+    }).formData();
+
+    // `%20` is left as-is: multipart names only reverse CR, LF and quote escapes.
+    expect(parsed.get('say%20"hi"')).toBe('value');
+    const file = parsed.get('upload') as File;
+    expect(file.name).toBe('a"b\r\nc.txt');
+    expect(await file.text()).toBe('file-body');
+  });
+
+  it('parses a multipart file part that has no filename', async () => {
+    const body =
+      '--B\r\n' +
+      'Content-Disposition: form-data; name="upload"\r\n' +
+      'Content-Type: application/octet-stream\r\n' +
+      '\r\n' +
+      'file-body\r\n' +
+      '--B--\r\n';
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=B',
+      },
+    }).formData();
+
+    const file = parsed.get('upload') as File;
+    expect(file).toBeTruthy();
+    expect(await file.text()).toBe('file-body');
+  });
+
+  it('parses a multipart field that has no name', async () => {
+    const body = '--B\r\nContent-Disposition: form-data\r\n\r\nfield-body\r\n--B--\r\n';
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=B',
+      },
+    }).formData();
+
+    expect([...parsed.values()]).toContain('field-body');
+  });
+
+  it('parses a multipart file that has no field name', async () => {
+    const body =
+      '--B\r\n' +
+      'Content-Disposition: form-data; filename="a.txt"\r\n' +
+      'Content-Type: text/plain\r\n' +
+      '\r\n' +
+      'file-body\r\n' +
+      '--B--\r\n';
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': 'multipart/form-data; boundary=B',
+      },
+    }).formData();
+
+    const file = [...parsed.values()][0] as File;
+    expect(file.name).toBe('a.txt');
+    expect(await file.text()).toBe('file-body');
+  });
+
+  it('does not decode percent sequences in urlencoded field names', async () => {
+    const params = new PonyfillURLSearchParams();
+    params.append('a%22b', 'one');
+    params.append('a"b', 'two');
+    const parsed = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: params,
+    }).formData();
+
+    expect(parsed.get('a%22b')).toBe('one');
+    expect(parsed.get('a"b')).toBe('two');
+  });
+
+  async function serializeFormData(formData: PonyfillFormData) {
+    const serialized = new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: formData,
+    });
+    return {
+      body: await serialized.text(),
+      contentType: serialized.headers.get('content-type')!,
+    };
+  }
+
+  async function parseSerializedFormData(
+    body: string,
+    contentType: string,
+    parser: 'package' | 'node',
+  ) {
+    if (parser === 'node') {
+      return new Response(body, {
+        headers: {
+          'content-type': contentType,
+        },
+      }).formData();
+    }
+
+    return new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body,
+      headers: {
+        'content-type': contentType,
+      },
+    }).formData();
+  }
+
+  function expectSingleRole(parsed: FormData) {
+    expect(parsed.getAll('role')).toEqual(['member']);
+  }
+
+  // Node's FormData parser decodes %22, %0D and %0A. Bun and Deno leave those sequences encoded.
+  const nativeParserDecodesMultipartNames =
+    typeof (globalThis as { Bun?: unknown }).Bun === 'undefined' &&
+    typeof (globalThis as { Deno?: unknown }).Deno === 'undefined';
+
+  function expectDecodedName(parser: 'package' | 'node') {
+    return parser === 'package' || nativeParserDecodesMultipartNames;
+  }
+
+  it.each(['package', 'node'] as const)(
+    'keeps a sibling field unchanged when a filename contains quotes or line breaks (%s parser)',
+    async parser => {
+      const fileName = 'a"\r\nContent-Disposition: form-data; name="role';
+      const formData = new PonyfillFormData();
+      formData.append('role', 'member');
+      formData.append('avatar', new PonyfillFile(['admin'], fileName, { type: 'text/plain' }));
+
+      const serialized = await serializeFormData(formData);
+      const dispositionLines = serialized.body
+        .split('\r\n')
+        .filter(line => line.startsWith('Content-Disposition:'));
+
+      expect(dispositionLines).toEqual([
+        'Content-Disposition: form-data; name="role"',
+        'Content-Disposition: form-data; name="avatar"; filename="a%22%0D%0AContent-Disposition: form-data; name=%22role"',
+      ]);
+
+      const parsed = await parseSerializedFormData(serialized.body, serialized.contentType, parser);
+      expectSingleRole(parsed);
+      const file = parsed.get('avatar') as File | null;
+      // Deno's parser keeps the sibling field, but does not recover this file
+      // under the original field name when the escaped filename contains a quote.
+      if (parser === 'package' || file) {
+        expect(file).toBeTruthy();
+        if (expectDecodedName(parser)) {
+          expect(file!.name).toBe(fileName);
+        }
+        expect(await file!.text()).toBe('admin');
+      }
+    },
+  );
+
+  it.each(['package', 'node'] as const)(
+    'keeps a sibling field unchanged when a filename contains only a quote (%s parser)',
+    async parser => {
+      const formData = new PonyfillFormData();
+      formData.append('role', 'member');
+      formData.append('avatar', new PonyfillFile(['file-body'], 'a"b.txt', { type: 'text/plain' }));
+
+      const serialized = await serializeFormData(formData);
+      expect(serialized.body).toContain('filename="a%22b.txt"');
+      expect(serialized.body).not.toContain('filename="a"b.txt"');
+
+      const parsed = await parseSerializedFormData(serialized.body, serialized.contentType, parser);
+      expectSingleRole(parsed);
+      const file = parsed.get('avatar') as File;
+      if (expectDecodedName(parser)) {
+        expect(file.name).toBe('a"b.txt');
+      }
+      expect(await file.text()).toBe('file-body');
+    },
+  );
+
+  it.each(['package', 'node'] as const)(
+    'keeps a sibling field unchanged when a field name contains a line break (%s parser)',
+    async parser => {
+      const formData = new PonyfillFormData();
+      formData.append('role', 'member');
+      formData.append('note\r\nContent-Disposition: form-data; name="role', 'admin');
+
+      const serialized = await serializeFormData(formData);
+      const dispositionLines = serialized.body
+        .split('\r\n')
+        .filter(line => line.startsWith('Content-Disposition:'));
+
+      expect(dispositionLines).toEqual([
+        'Content-Disposition: form-data; name="role"',
+        'Content-Disposition: form-data; name="note%0D%0AContent-Disposition: form-data; name=%22role"',
+      ]);
+
+      const parsed = await parseSerializedFormData(serialized.body, serialized.contentType, parser);
+      expectSingleRole(parsed);
+      if (expectDecodedName(parser)) {
+        expect(parsed.get('note\r\nContent-Disposition: form-data; name="role')).toBe('admin');
+      }
+    },
+  );
+
+  it.each(['package', 'node'] as const)(
+    'keeps a sibling field unchanged when a file content type contains a line break (%s parser)',
+    async parser => {
+      const formData = new PonyfillFormData();
+      formData.append('role', 'member');
+      formData.append(
+        'avatar',
+        new PonyfillFile(['admin'], 'avatar.txt', {
+          type: 'text/plain\r\nContent-Disposition: form-data; name="role"\r\n\r\nadmin',
+        }),
+      );
+
+      const serialized = await serializeFormData(formData);
+      expect(serialized.body).toContain('Content-Type: application/octet-stream');
+      expect(serialized.body).not.toContain(
+        'Content-Disposition: form-data; name="role"\r\n\r\nadmin',
+      );
+
+      const parsed = await parseSerializedFormData(serialized.body, serialized.contentType, parser);
+      expectSingleRole(parsed);
+      const file = parsed.get('avatar') as File;
+      expect(await file.text()).toBe('admin');
+    },
+  );
+
+  it('replaces a Blob type with characters outside printable ASCII', async () => {
+    const formData = new PonyfillFormData();
+    formData.append(
+      'upload',
+      new PonyfillFile(['file-body'], 'note.txt', { type: 'text/plain\r\nX-Extra: yes' }),
+    );
+    const requestText = await new PonyfillRequest('http://localhost:8080', {
+      method: 'POST',
+      body: formData,
+    }).text();
+
+    expect(requestText).toContain('Content-Type: application/octet-stream');
+    expect(requestText).not.toContain('X-Extra: yes');
+  });
 });

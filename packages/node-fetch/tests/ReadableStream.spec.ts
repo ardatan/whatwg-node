@@ -3,6 +3,7 @@ import { setTimeout } from 'node:timers/promises';
 import { describe, expect, it } from '@jest/globals';
 import { PonyfillReadableStream } from '../src/ReadableStream.js';
 import { PonyfillTextEncoderStream } from '../src/TextEncoderDecoderStream.js';
+import { PonyfillTransformStream } from '../src/TransformStream.js';
 
 describe('ReadableStream', () => {
   it('pull queueing', async () => {
@@ -196,6 +197,44 @@ pullCount: 3
     expect((cancelledWith as Error).message).toBe('stop');
   });
 
+  it('reader.cancel(reason) fulfills a pending read() as done (WHATWG)', async () => {
+    let cancelledWith: unknown;
+    const rs = new PonyfillReadableStream({
+      start() {
+        // hang until cancel
+      },
+      cancel(reason) {
+        cancelledWith = reason;
+      },
+    });
+    const reader = rs.getReader();
+    const pendingRead = reader.read();
+    const reason = new Error('Oops!');
+    queueMicrotask(() => {
+      reader.cancel(reason).catch(() => undefined);
+    });
+    await expect(pendingRead).resolves.toEqual({ done: true, value: undefined });
+    expect(cancelledWith).toBe(reason);
+  });
+
+  it('stream.cancel(reason) fulfills a pending read() as done, not Premature close', async () => {
+    let cancelledWith: unknown;
+    const rs = new PonyfillReadableStream({
+      start() {},
+      cancel(reason) {
+        cancelledWith = reason;
+      },
+    });
+    const reader = rs.getReader();
+    const pendingRead = reader.read();
+    const reason = new Error('Oops!');
+    queueMicrotask(() => {
+      rs.cancel(reason).catch(() => undefined);
+    });
+    await expect(pendingRead).resolves.toEqual({ done: true, value: undefined });
+    expect(cancelledWith).toBe(reason);
+  });
+
   it('cancel(reason) resolves when there is no cancel hook', async () => {
     const rs = new PonyfillReadableStream({
       start(controller) {
@@ -279,6 +318,26 @@ pullCount: 3
     rs.readable.on('error', () => {});
     await expect(rs.cancel(new Error('stop'))).rejects.toMatchObject({
       message: 'cancel hook failed',
+    });
+  });
+
+  it('pipeTo rejects when a piped TransformStream readable is canceled', async () => {
+    const rs = new PonyfillReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from('x'));
+      },
+    });
+    const ts = new PonyfillTransformStream({
+      transform(chunk, controller) {
+        controller.enqueue(chunk);
+      },
+    });
+    const pipePromise = rs.pipeTo(ts.writable);
+    // Ignore unhandled rejection if cancel races ahead of the assertion.
+    pipePromise.catch(() => {});
+    await ts.readable.cancel(new Error('stop'));
+    await expect(pipePromise).rejects.toMatchObject({
+      code: 'ERR_STREAM_PREMATURE_CLOSE',
     });
   });
 

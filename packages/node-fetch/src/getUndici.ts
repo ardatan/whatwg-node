@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import type { Agent, Dispatcher } from 'undici';
 
@@ -12,9 +13,8 @@ export type UndiciInterceptors = {
 export type UndiciRequestResult = {
   statusCode: number;
   headers: Record<string, string | string[] | undefined>;
-  body: {
+  body: Readable & {
     bytes(): Promise<Uint8Array>;
-    resume(): void;
   };
 };
 
@@ -107,11 +107,11 @@ function loadUndiciWithRestore(require: NodeRequire): UndiciModule {
   const undici = require('undici') as {
     Agent: typeof Agent;
     interceptors: UndiciInterceptors;
+    request: UndiciRequestFn;
   };
   if (prevLegacy !== undefined) {
     (globalThis as Record<symbol, unknown>)[LEGACY_DISPATCHER] = prevLegacy;
   }
-  const undiciRoot = path.dirname(require.resolve('undici/package.json'));
   return {
     Agent: undici.Agent,
     parseURL: (url: string | URL | object) =>
@@ -121,6 +121,10 @@ function loadUndiciWithRestore(require: NodeRequire): UndiciModule {
     interceptors: undici.interceptors,
     request: (url, options) => undici.request(url, options),
   };
+}
+
+function hasRequiredCapabilities(mod: UndiciModule): boolean {
+  return typeof mod.interceptors?.decompress === 'function';
 }
 
 function loadUndici(): UndiciModule | null {
@@ -139,6 +143,9 @@ function loadUndici(): UndiciModule | null {
       cached = loadUndiciSideEffectFree(require);
     } catch {
       cached = loadUndiciWithRestore(require);
+    }
+    if (cached != null && !hasRequiredCapabilities(cached)) {
+      cached = null;
     }
   } catch {
     cached = null;

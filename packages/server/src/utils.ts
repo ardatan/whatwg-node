@@ -189,6 +189,24 @@ export function normalizeNodeRequest(
     });
   }
 
+  // Native undici Request pauses an unused IncomingMessage, which stalls TLS uploads when the
+  // body is never read. Only wrap on encrypted sockets (HTTPS): plain HTTP already drains via
+  // resume().
+  if (
+    fetchAPI.Request === globalThis.Request &&
+    isReadable(rawRequest) &&
+    Boolean((rawRequest as any).socket?.encrypted)
+  ) {
+    return new fetchAPI.Request(fullUrl, {
+      method: nodeRequest.method,
+      headers: normalizedHeaders,
+      signal: controller.signal,
+      body: createNativeNodeRequestBodyStream(rawRequest as IncomingMessage, fetchAPI),
+      // @ts-expect-error duplex is required for streamed bodies in some runtimes
+      duplex: 'half',
+    });
+  }
+
   // perf: instead of spreading the object, we can just pass it as is and it performs better
   return new fetchAPI.Request(fullUrl, {
     method: nodeRequest.method,
@@ -200,8 +218,107 @@ export function normalizeNodeRequest(
   });
 }
 
+/** Drain helpers for HTTPS bodies wrapped by {@link createNativeNodeRequestBodyStream}. */
+const nativeHttpsRequestBodyDrainByIncoming = new WeakMap<object, () => void>();
+
+/**
+ * Adapter from Node `IncomingMessage` to a WHATWG `ReadableStream` for the platform Request.
+ *
+ * Listeners attach on first pull (not in start) so an unread body does not pin the socket.
+ * Discard drains via {@link nativeHttpsRequestBodyDrainByIncoming} — not `body.cancel()` —
+ * so we never leave a floating cancel promise retaining the Request graph.
+ */
+function createNativeNodeRequestBodyStream(
+  rawRequest: IncomingMessage,
+  fetchAPI: FetchAPI,
+): ReadableStream<Uint8Array> {
+  let closed = false;
+  let attached = false;
+  let detach: (() => void) | undefined;
+
+  const drain = () => {
+    closed = true;
+    detach?.();
+    nativeHttpsRequestBodyDrainByIncoming.delete(rawRequest as object);
+    if (
+      typeof rawRequest.resume === 'function' &&
+      !rawRequest.readableEnded &&
+      !rawRequest.destroyed
+    ) {
+      rawRequest.resume();
+    }
+  };
+  nativeHttpsRequestBodyDrainByIncoming.set(rawRequest as object, drain);
+
+  return new fetchAPI.ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (closed) {
+        return;
+      }
+      if (!attached) {
+        attached = true;
+        const onData = (chunk: Buffer | Uint8Array) => {
+          if (closed) {
+            return;
+          }
+          try {
+            controller.enqueue(chunk);
+          } catch {
+            drain();
+            return;
+          }
+          if (controller.desiredSize != null && controller.desiredSize <= 0) {
+            rawRequest.pause();
+          }
+        };
+        const onEnd = () => {
+          if (closed) {
+            return;
+          }
+          closed = true;
+          detach?.();
+          nativeHttpsRequestBodyDrainByIncoming.delete(rawRequest as object);
+          try {
+            controller.close();
+          } catch {
+            // already closed/errored
+          }
+        };
+        const onError = (err: Error) => {
+          if (closed) {
+            return;
+          }
+          closed = true;
+          detach?.();
+          nativeHttpsRequestBodyDrainByIncoming.delete(rawRequest as object);
+          try {
+            controller.error(err);
+          } catch {
+            // already closed/errored
+          }
+        };
+        detach = () => {
+          rawRequest.off('data', onData);
+          rawRequest.off('end', onEnd);
+          rawRequest.off('error', onError);
+          detach = undefined;
+        };
+        rawRequest.on('data', onData);
+        rawRequest.on('end', onEnd);
+        rawRequest.on('error', onError);
+      }
+      if (!rawRequest.readableEnded && !rawRequest.destroyed) {
+        rawRequest.resume();
+      }
+    },
+    cancel() {
+      drain();
+    },
+  });
+}
+
 export function isReadable(stream: any): stream is Readable {
-  return stream.read != null;
+  return stream != null && stream.read != null;
 }
 
 export function isNodeRequest(request: any): request is NodeRequest {
@@ -231,6 +348,94 @@ function configureSocket(rawRequest: NodeRequest) {
   rawRequest?.socket?.setTimeout?.(0);
   rawRequest?.socket?.setNoDelay?.(true);
   rawRequest?.socket?.setKeepAlive?.(true);
+}
+
+/**
+ * Discard an unread Node request body after we have decided to respond.
+ *
+ * Without this, keep-alive connections can stall (or buffer the full body until the response
+ * finishes) when plugins short-circuit via `endResponse` without consuming `request.body`.
+ * Resuming the underlying `IncomingMessage` puts it into flowing mode so Node drains remaining
+ * bytes without destroying the socket (see Node.js `IncomingMessage` docs).
+ *
+ * We intentionally do not call `Request.body.cancel()`: ponyfill cancel destroys the
+ * `IncomingMessage` (RST keep-alive), and native cancel can retain the Request graph via a
+ * floating promise under Jest `--detectLeaks`. HTTPS wrappers register a sync drain instead.
+ *
+ * GET/HEAD are skipped: there is no body to drain, and resuming those messages can interfere
+ * with native fetch abort → response-body `cancel()` on some Node/TLS paths.
+ *
+ * When `response` is provided and its body is backed by the same IncomingMessage (e.g.
+ * `new Response(request.body)`), we skip resume so piping the response is not racing a drain.
+ *
+ * Pass the Fetch `Request` when available: native `Response(request.body)` keeps a ReadableStream
+ * wrapper (not the IncomingMessage), so identity must be checked via `request.body === response.body`.
+ */
+const nodeRequestBodyHeldByResponse = new WeakSet<object>();
+
+export function discardUnreadNodeRequestBody(
+  nodeRequest: NodeRequest,
+  response?: Response,
+  fetchRequest?: Request,
+) {
+  const rawRequest = (nodeRequest.raw || nodeRequest.req || nodeRequest) as
+    IncomingMessage | Http2ServerRequest;
+  const method = ((rawRequest as IncomingMessage).method || nodeRequest.method || '').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || !rawRequest) {
+    return;
+  }
+  if (nodeRequestBodyHeldByResponse.has(rawRequest as object)) {
+    return;
+  }
+  if (responseUsesNodeRequestBody(response, rawRequest as IncomingMessage, fetchRequest)) {
+    nodeRequestBodyHeldByResponse.add(rawRequest as object);
+    return;
+  }
+  if (
+    typeof (rawRequest as IncomingMessage).resume === 'function' &&
+    !(rawRequest as IncomingMessage).readableEnded &&
+    !(rawRequest as IncomingMessage).destroyed
+  ) {
+    const drainHttpsWrapper = nativeHttpsRequestBodyDrainByIncoming.get(rawRequest as object);
+    if (drainHttpsWrapper) {
+      drainHttpsWrapper();
+      return;
+    }
+    (rawRequest as IncomingMessage).resume();
+  }
+}
+
+function responseUsesNodeRequestBody(
+  response: Response | undefined,
+  rawRequest: IncomingMessage,
+  fetchRequest?: Request,
+): boolean {
+  if (!response) {
+    return false;
+  }
+  // Native + ponyfill: `new Response(request.body)` — same stream instance on both sides.
+  if (fetchRequest?.body != null && response.body != null && fetchRequest.body === response.body) {
+    return true;
+  }
+  const bodyInit = (response as { bodyInit?: unknown }).bodyInit;
+  if (bodyInit === rawRequest) {
+    return true;
+  }
+  if (bodyInit != null && isReadable(bodyInit) && bodyInit === rawRequest) {
+    return true;
+  }
+  const body = response.body as { readable?: Readable } | Readable | null;
+  if (!body) {
+    return false;
+  }
+  if (isReadable(body) && body === rawRequest) {
+    return true;
+  }
+  const readable = (body as { readable?: Readable }).readable;
+  if (readable != null && isReadable(readable)) {
+    return readable === rawRequest;
+  }
+  return false;
 }
 
 function endResponse(serverResponse: NodeResponse) {
@@ -298,13 +503,47 @@ function safeWrite<TWritable extends Writable>(
   }
 }
 
+/**
+ * Cancel the body of a response that will not be sent, because the client left before it was ready.
+ * Nothing reads the body then, so this is the only signal its source gets to release what it holds.
+ */
+export function cancelUnsentResponseBody(fetchResponse: Response | undefined) {
+  if (
+    !fetchResponse ||
+    // Buffered by the ponyfill: there is no source to release
+    // @ts-expect-error - bodyType is a private property
+    fetchResponse['bodyType'] === 'String' ||
+    // @ts-expect-error - _buffer is a private property
+    fetchResponse._buffer
+  ) {
+    return;
+  }
+  const fetchBody = fetchResponse.body;
+  if (isReadable(fetchBody)) {
+    fetchBody.destroy();
+  } else if (isReadableStream(fetchBody) && !fetchBody.locked) {
+    // Ignore cancel() failures (e.g. stream already closed/errored)
+    handleMaybePromise(
+      () => fetchBody.cancel(),
+      () => {},
+      () => {},
+    );
+  }
+}
+
 export function sendNodeResponse(
   fetchResponse: Response,
   serverResponse: NodeResponse,
   nodeRequest: NodeRequest,
   __useSingleWriteHead: boolean,
 ) {
+  // Defense in depth when callers use sendNodeResponse without going through
+  // handleNodeRequestAndResponse (e.g. after a custom handleRequest). Safe if already discarded.
+  // Skip when the response body is the request stream (e.g. `new Response(request.body)`).
+  discardUnreadNodeRequestBody(nodeRequest, fetchResponse);
+
   if (serverResponse.closed || serverResponse.destroyed || serverResponse.writableEnded) {
+    cancelUnsentResponseBody(fetchResponse);
     return;
   }
   if (!fetchResponse) {

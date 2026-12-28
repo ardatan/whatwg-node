@@ -77,4 +77,159 @@ describe('Headers', () => {
       expect(headers.getSetCookie()).toEqual(['a=b', 'c=d']);
     });
   });
+  describe('sequence with a repeated name', () => {
+    const init = (): [string, string][] => [
+      ['Link', '<a>'],
+      ['link', '<b>'],
+      ['x-single', 'c'],
+    ];
+    it('keeps every value when another header is changed', () => {
+      const appended = new PonyfillHeaders(init());
+      appended.append('x-other', 'd');
+      expect(appended.get('link')).toBe('<a>, <b>');
+      const deleted = new PonyfillHeaders(init());
+      deleted.delete('x-single');
+      expect(deleted.get('link')).toBe('<a>, <b>');
+    });
+    it('replaces every value on set', () => {
+      const headers = new PonyfillHeaders(init());
+      headers.set('LINK', '<c>');
+      expect(headers.get('link')).toBe('<c>');
+      expect([...headers]).toEqual([
+        ['link', '<c>'],
+        ['x-single', 'c'],
+      ]);
+    });
+    it('iterates the combined values', () => {
+      const headers = new PonyfillHeaders([
+        ...init(),
+        ['set-cookie', 'a=b'],
+        ['Set-Cookie', 'c=d'],
+      ]);
+      const expected = [
+        ['link', '<a>, <b>'],
+        ['set-cookie', 'a=b'],
+        ['set-cookie', 'c=d'],
+        ['x-single', 'c'],
+      ];
+      expect([...headers.entries()]).toEqual(expected);
+      expect([...headers.keys()]).toEqual(['link', 'set-cookie', 'set-cookie', 'x-single']);
+      expect([...headers.values()]).toEqual(['<a>, <b>', 'a=b', 'c=d', 'c']);
+      const forEachEntries: [string, string][] = [];
+      headers.forEach((value, key) => {
+        forEachEntries.push([key, value]);
+      });
+      expect(forEachEntries).toEqual(expected);
+    });
+    it('keeps empty values when combining and after iteration', () => {
+      const combined = new PonyfillHeaders([
+        ['link', ''],
+        ['link', '<b>'],
+      ]);
+      expect(combined.get('link')).toBe(', <b>');
+      expect([...combined]).toEqual([['link', ', <b>']]);
+      expect(combined.get('link')).toBe(', <b>');
+
+      const empty = new PonyfillHeaders([['x-empty', '']]);
+      expect(empty.get('x-empty')).toBe('');
+      expect(empty.has('x-empty')).toBe(true);
+      expect([...empty]).toEqual([['x-empty', '']]);
+      expect(empty.get('x-empty')).toBe('');
+      expect(empty.has('x-empty')).toBe(true);
+    });
+    it('iterates combined values in sorted order', () => {
+      const headers = new PonyfillHeaders([
+        ['2', 'a'],
+        ['1', 'b'],
+        ['2', 'b'],
+      ]);
+      expect([...headers]).toEqual([
+        ['1', 'b'],
+        ['2', 'a, b'],
+      ]);
+    });
+    it('iterates object-backed headers with appended cookies and case collisions', () => {
+      const headers = new PonyfillHeaders({
+        'X-Test': 'a',
+        'x-test': 'b',
+        z: '1',
+      } as Record<string, string>);
+      headers.append('set-cookie', 'a=1');
+      headers.append('set-cookie', 'b=2');
+      expect([...headers]).toEqual([
+        ['set-cookie', 'a=1'],
+        ['set-cookie', 'b=2'],
+        ['x-test', 'a, b'],
+        ['z', '1'],
+      ]);
+    });
+    it('skips headers deleted during forEach', () => {
+      const headers = new PonyfillHeaders([
+        ['a', '1'],
+        ['b', '2'],
+        ['c', '3'],
+      ]);
+      const seen: string[] = [];
+      headers.forEach((_value, key) => {
+        seen.push(key);
+        if (key === 'a') {
+          headers.delete('c');
+        }
+      });
+      expect(seen).toEqual(['a', 'b']);
+
+      const fromObject = new PonyfillHeaders({ a: '1', b: '2', c: '3' });
+      const seenFromObject: string[] = [];
+      fromObject.forEach((_value, key) => {
+        seenFromObject.push(key);
+        if (key === 'a') {
+          fromObject.delete('c');
+        }
+      });
+      expect(seenFromObject).toEqual(['a', 'b']);
+    });
+    it('replaces and deletes object-initializer set-cookie values', () => {
+      const replaced = new PonyfillHeaders({ 'set-cookie': 'a=1', x: '1' });
+      replaced.set('set-cookie', 'b=2');
+      expect(replaced.getSetCookie()).toEqual(['b=2']);
+      expect([...replaced]).toEqual([
+        ['set-cookie', 'b=2'],
+        ['x', '1'],
+      ]);
+
+      const deleted = new PonyfillHeaders({ 'set-cookie': 'a=1', x: '1' });
+      deleted.delete('set-cookie');
+      expect(deleted.getSetCookie()).toEqual([]);
+      expect([...deleted]).toEqual([['x', '1']]);
+    });
+    it('keeps set-cookie mutations after a later map build', () => {
+      const replaced = new PonyfillHeaders([
+        ['set-cookie', 'a=1'],
+        ['set-cookie', 'b=2'],
+        ['x', '1'],
+      ]);
+      replaced.set('set-cookie', 'c=3');
+      expect(replaced.getSetCookie()).toEqual(['c=3']);
+      expect([...replaced.entries()]).toEqual([
+        ['set-cookie', 'c=3'],
+        ['x', '1'],
+      ]);
+
+      const deleted = new PonyfillHeaders([
+        ['set-cookie', 'a=1'],
+        ['set-cookie', 'b=2'],
+      ]);
+      deleted.delete('set-cookie');
+      expect(deleted.getSetCookie()).toEqual([]);
+      expect([...deleted.entries()]).toEqual([]);
+
+      const appended = new PonyfillHeaders([['set-cookie', 'a=1']]);
+      appended.append('set-cookie', 'b=2');
+      expect(appended.getSetCookie()).toEqual(['a=1', 'b=2']);
+      expect([...appended.entries()]).toEqual([
+        ['set-cookie', 'a=1'],
+        ['set-cookie', 'b=2'],
+      ]);
+    });
+  });
 });

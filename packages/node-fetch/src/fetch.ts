@@ -107,7 +107,7 @@ export function fetchPonyfill<TResponseJSON = any, TRequestJSON = any>(
     return fakePromise(response);
   }
   // Prefer optional undici.dispatch (Node) when available; not undici.fetch.
-  if (getUndici() && !fetchRequest.agent) {
+  if (getUndici() && fetchRequest.agent == null) {
     return fetchUndici(fetchRequest);
   }
   return fetchNodeHttp(fetchRequest);
