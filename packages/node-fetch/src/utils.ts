@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { getDefaultHighWaterMark, Readable, Writable } from 'node:stream';
+import { Readable, Writable } from 'node:stream';
 import { PonyfillCompressionFormat } from './CompressionStream';
 
 function isHeadersInstance(obj: any): obj is Headers {
@@ -85,14 +85,30 @@ export function pipeThrough({
   });
 
   if (signal) {
-    destroyOnAbort(src, signal);
+    // this is faster than `import('node:signal').addAbortSignal(signal, src)`
+    const srcRef = new WeakRef(src);
+    const signalRef = new WeakRef(signal);
+    function cleanup() {
+      signalRef.deref()?.removeEventListener('abort', onAbort);
+      srcRef.deref()?.removeListener('end', cleanup);
+      srcRef.deref()?.removeListener('error', cleanup);
+      srcRef.deref()?.removeListener('close', cleanup);
+    }
+    function onAbort() {
+      srcRef.deref()?.destroy(new AbortError());
+      cleanup();
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    // this is faster than `import('node:signal').finished(src, cleanup)`
+    src.once('end', cleanup);
+    src.once('error', cleanup);
+    src.once('close', cleanup);
   }
 
   src.pipe(dest, { end: true /* already default */ });
 }
 
-/** Faster than `addAbortSignal(signal, src)` and `finished(src, cleanup)` of `node:stream`. */
-export function destroyOnAbort(src: Readable, signal: AbortSignal) {
+function attachAbortSignalToReadable(src: Readable, signal: AbortSignal) {
   const srcRef = new WeakRef(src);
   const signalRef = new WeakRef(signal);
   function cleanup() {
@@ -109,6 +125,70 @@ export function destroyOnAbort(src: Readable, signal: AbortSignal) {
   src.once('end', cleanup);
   src.once('error', cleanup);
   src.once('close', cleanup);
+}
+
+/**
+ * Like {@link pipeThrough}, but defers `src.pipe(dest)` until the response body
+ * is actually read (first consumer listener or `_read`). Avoids eager buffering
+ * when callers only need status/headers. Abort still applies immediately on `src`.
+ */
+export function lazyPipeThrough({
+  src,
+  dest,
+  signal,
+  onError,
+  onStart,
+  backgroundDrain = false,
+}: {
+  src: Readable;
+  dest: Writable & Readable;
+  signal?: AbortSignal | undefined;
+  onError?: ((e: Error) => void) | undefined;
+  onStart?: (() => void) | undefined;
+  /** Start piping on the next event-loop turn when the body may stay unread (keep-alive). */
+  backgroundDrain?: boolean | undefined;
+}) {
+  let piped = false;
+  const startPipe = () => {
+    if (piped) {
+      return;
+    }
+    piped = true;
+    onStart?.();
+    pipeThrough({ src, dest, onError });
+  };
+
+  if (backgroundDrain) {
+    setImmediate(startPipe);
+  }
+
+  if (signal) {
+    attachAbortSignalToReadable(src, signal);
+  }
+
+  const onNewListener = (event: string | symbol) => {
+    if (event === 'data' || event === 'readable' || event === 'pipe') {
+      startPipe();
+      dest.off('newListener', onNewListener);
+    }
+  };
+  dest.on('newListener', onNewListener);
+
+  if (typeof dest.iterator === 'function') {
+    const underlyingIterator = dest.iterator.bind(dest);
+    dest.iterator = (...args: Parameters<typeof dest.iterator>) => {
+      startPipe();
+      return underlyingIterator(...args);
+    };
+  }
+
+  const underlyingAsyncIterator = dest[Symbol.asyncIterator]?.bind(dest);
+  if (underlyingAsyncIterator) {
+    dest[Symbol.asyncIterator] = (...args: unknown[]) => {
+      startPipe();
+      return underlyingAsyncIterator(...args);
+    };
+  }
 }
 
 export function endStream(stream: { end: (...args: any[]) => void }) {
@@ -143,37 +223,4 @@ export function getSupportedFormats(): PonyfillCompressionFormat[] {
   }
   baseFormats.push('zstd');
   return baseFormats;
-}
-
-/**
- * Like piping into a `PassThrough`, but without the cost of its writable side and
- * transform. `src` starts to flow right away here too, so a small body that is never
- * read still releases its socket.
- */
-export function forwardReadable(src: Readable, signal: AbortSignal | undefined): Readable {
-  const dest = new Readable({
-    // Each side of a `PassThrough` holds the default, which is lower on Windows and can be
-    // changed by the process.
-    highWaterMark: 2 * getDefaultHighWaterMark(false),
-    read() {
-      src.resume();
-    },
-    destroy(err, callback) {
-      if (!src.destroyed) {
-        src.destroy();
-      }
-      callback(err);
-    },
-  });
-  src.on('data', (chunk: Buffer) => {
-    if (!dest.push(chunk)) {
-      src.pause();
-    }
-  });
-  src.once('end', () => dest.push(null));
-  src.once('error', err => dest.destroy(err));
-  if (signal) {
-    destroyOnAbort(src, signal);
-  }
-  return dest;
 }

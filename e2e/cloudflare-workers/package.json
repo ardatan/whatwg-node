@@ -12,10 +12,10 @@
   },
   "devDependencies": {
     "@pulumi/cloudflare": "6.25.0",
-    "@pulumi/pulumi": "^3.280.0",
+    "@pulumi/pulumi": "^3.265.0",
     "ts-node": "10.9.2",
     "tsconfig-paths": "4.2.0",
     "typescript": "npm:@typescript/typescript6@6.0.2",
-    "wrangler": "4.177.0"
+    "wrangler": "4.171.1"
   }
 }

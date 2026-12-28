@@ -503,34 +503,6 @@ function safeWrite<TWritable extends Writable>(
   }
 }
 
-/**
- * Cancel the body of a response that will not be sent, because the client left before it was ready.
- * Nothing reads the body then, so this is the only signal its source gets to release what it holds.
- */
-export function cancelUnsentResponseBody(fetchResponse: Response | undefined) {
-  if (
-    !fetchResponse ||
-    // Buffered by the ponyfill: there is no source to release
-    // @ts-expect-error - bodyType is a private property
-    fetchResponse['bodyType'] === 'String' ||
-    // @ts-expect-error - _buffer is a private property
-    fetchResponse._buffer
-  ) {
-    return;
-  }
-  const fetchBody = fetchResponse.body;
-  if (isReadable(fetchBody)) {
-    fetchBody.destroy();
-  } else if (isReadableStream(fetchBody) && !fetchBody.locked) {
-    // Ignore cancel() failures (e.g. stream already closed/errored)
-    handleMaybePromise(
-      () => fetchBody.cancel(),
-      () => {},
-      () => {},
-    );
-  }
-}
-
 export function sendNodeResponse(
   fetchResponse: Response,
   serverResponse: NodeResponse,
@@ -543,7 +515,6 @@ export function sendNodeResponse(
   discardUnreadNodeRequestBody(nodeRequest, fetchResponse);
 
   if (serverResponse.closed || serverResponse.destroyed || serverResponse.writableEnded) {
-    cancelUnsentResponseBody(fetchResponse);
     return;
   }
   if (!fetchResponse) {
@@ -898,17 +869,6 @@ export function ensureDisposableStackRegisteredForTerminateEvents(
   }
 }
 
-let kMaxEventTargetListeners: symbol | null | undefined;
-
-/** Looked up once, and not before a signal is needed, because other runtimes import this file. */
-function getMaxEventTargetListenersKey(): symbol | null {
-  if (kMaxEventTargetListeners === undefined) {
-    const nodeEvents: any = globalThis.process?.getBuiltinModule?.('node:events');
-    kMaxEventTargetListeners = (nodeEvents?.kMaxEventTargetListeners as symbol) ?? null;
-  }
-  return kMaxEventTargetListeners;
-}
-
 class CustomAbortControllerSignal extends EventTarget implements AbortSignal, AbortController {
   aborted = false;
   private _onabort: ((this: AbortSignal, ev: Event) => any) | null = null;
@@ -916,10 +876,12 @@ class CustomAbortControllerSignal extends EventTarget implements AbortSignal, Ab
 
   constructor() {
     super();
-    const maxListenersKey = getMaxEventTargetListenersKey();
-    if (maxListenersKey) {
-      // See https://github.com/nodejs/node/pull/55816/files#diff-03bd4f07a1006cb0daaddced702858751b20f5ab7681cb0719c1b1d80d6ca05cR31
-      (this as any)[maxListenersKey] = 0;
+    const nodeEvents: typeof import('node:events') =
+      globalThis.process?.getBuiltinModule?.('node:events');
+    // @ts-expect-error - We know kMaxEventTargetListeners is available in node:events
+    if (nodeEvents?.kMaxEventTargetListeners) {
+      // @ts-expect-error - See https://github.com/nodejs/node/pull/55816/files#diff-03bd4f07a1006cb0daaddced702858751b20f5ab7681cb0719c1b1d80d6ca05cR31
+      this[nodeEvents.kMaxEventTargetListeners] = 0;
     }
   }
 
@@ -990,33 +952,27 @@ class CustomAbortControllerSignal extends EventTarget implements AbortSignal, Ab
   }
 }
 
-function isDependantSignalsKey(prop: string | symbol) {
-  return typeof prop === 'symbol' && !!prop.description?.includes('kDependantSignals');
-}
-
-const customAbortControllerSignalHandler: ProxyHandler<CustomAbortControllerSignal> = {
-  get(target, prop, receiver) {
-    if (isDependantSignalsKey(prop)) {
-      const nativeCtrl = target.ensureNativeCtrl();
-      return Reflect.get(nativeCtrl.signal, prop, nativeCtrl.signal);
-    }
-    return Reflect.get(target, prop, receiver);
-  },
-  set(target, prop, value, receiver) {
-    if (isDependantSignalsKey(prop)) {
-      const nativeCtrl = target.ensureNativeCtrl();
-      return Reflect.set(nativeCtrl.signal, prop, value, nativeCtrl.signal);
-    }
-    return Reflect.set(target, prop, value, receiver);
-  },
-  getPrototypeOf() {
-    return AbortSignal.prototype;
-  },
-};
-
 export function createCustomAbortControllerSignal() {
   if (globalThis.Bun || globalThis.Deno) {
     return new AbortController();
   }
-  return new Proxy(new CustomAbortControllerSignal(), customAbortControllerSignalHandler);
+  return new Proxy(new CustomAbortControllerSignal(), {
+    get(target, prop: keyof CustomAbortControllerSignal, receiver) {
+      if (prop.toString().includes('kDependantSignals')) {
+        const nativeCtrl = target.ensureNativeCtrl();
+        return Reflect.get(nativeCtrl.signal, prop, nativeCtrl.signal);
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+    set(target, prop: keyof CustomAbortControllerSignal, value, receiver) {
+      if (prop.toString().includes('kDependantSignals')) {
+        const nativeCtrl = target.ensureNativeCtrl();
+        return Reflect.set(nativeCtrl.signal, prop, value, nativeCtrl.signal);
+      }
+      return Reflect.set(target, prop, value, receiver);
+    },
+    getPrototypeOf() {
+      return AbortSignal.prototype;
+    },
+  });
 }

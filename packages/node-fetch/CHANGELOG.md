@@ -1,34 +1,5 @@
 # @whatwg-node/node-fetch
 
-## 0.9.7
-
-### Patch Changes
-
-- [#3978](https://github.com/ardatan/whatwg-node/pull/3978)
-  [`5e9858f`](https://github.com/ardatan/whatwg-node/commit/5e9858f93cd28c1842a3c4ecc67deedc9c778063)
-  Thanks [@ardatan](https://github.com/ardatan)! - Create the boundary of a
-  `multipart/form-data` body with `crypto.randomUUID()` instead of
-  `Math.random()`. The length of the boundary stays the same for every body.
-
-## 0.9.6
-
-### Patch Changes
-
-- [#3965](https://github.com/ardatan/whatwg-node/pull/3965)
-  [`6930426`](https://github.com/ardatan/whatwg-node/commit/69304265a7587cad63974f090796bd1312a4f193)
-  Thanks [@ardatan](https://github.com/ardatan)! - Escape CR, LF and `"` in
-  multipart field names and filenames, and decode those sequences when parsing
-  `FormData`. A Blob type with characters outside printable ASCII is sent as
-  `application/octet-stream`.
-
-## 0.9.5
-
-### Patch Changes
-
-- [`84b2b61`](https://github.com/ardatan/whatwg-node/commit/84b2b618d0546672bae29dc64fb449692f511055)
-  Thanks [@ardatan](https://github.com/ardatan)! - Implement missing `chunks`,
-  `join` and `includes` methods for `IteratorObject`
-
 ## 0.9.4
 
 ### Patch Changes

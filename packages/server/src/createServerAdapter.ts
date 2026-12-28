@@ -1,7 +1,7 @@
 import { chain, getInstrumented } from '@envelop/instrumentation';
 import { AsyncDisposableStack, DisposableSymbols } from '@whatwg-node/disposablestack';
 import * as DefaultFetchAPI from '@whatwg-node/fetch';
-import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
+import { handleMaybePromise, MaybePromise, unfakePromise } from '@whatwg-node/promise-helpers';
 import {
   Instrumentation,
   OnRequestHook,
@@ -18,7 +18,6 @@ import {
   type ServerAdapterInitialContext,
 } from './types.js';
 import {
-  cancelUnsentResponseBody,
   completeAssign,
   createCustomAbortControllerSignal,
   discardUnreadNodeRequestBody,
@@ -76,12 +75,6 @@ export interface ServerAdapterOptions<TServerContext> {
 }
 
 const EMPTY_OBJECT = {};
-
-function noop() {}
-
-function logUnexpectedRequestError(err: any) {
-  console.error(`Unexpected error while handling request: ${err.message || err}`);
-}
 
 const nativeFetchAPI: FetchAPI = {
   fetch: globalThis.fetch,
@@ -363,24 +356,22 @@ function createServerAdapter<
       res: nodeResponse,
       waitUntil,
     };
-    const send = (response: Response) =>
-      sendNodeResponse(response, nodeResponse, nodeRequest, useSingleWriteHead);
-    return handleMaybePromise(
-      () =>
-        handleMaybePromise(
-          () =>
-            handleNodeRequestAndResponse(
-              nodeRequest,
-              nodeResponse,
-              defaultServerContext as any,
-              ...ctx,
-            ),
-          send,
-          // For request listener case, the expected fetchAPI can be used
-          err => send(handleErrorFromRequestHandler(err, expectedFetchAPI.Response)),
+    return unfakePromise(
+      fakePromise()
+        .then(() =>
+          handleNodeRequestAndResponse(
+            nodeRequest,
+            nodeResponse,
+            defaultServerContext as any,
+            ...ctx,
+          ),
+        )
+        // For request listener case, the expected fetchAPI can be used
+        .catch(err => handleErrorFromRequestHandler(err, expectedFetchAPI.Response))
+        .then(response => sendNodeResponse(response, nodeResponse, nodeRequest, useSingleWriteHead))
+        .catch(err =>
+          console.error(`Unexpected error while handling request: ${err.message || err}`),
         ),
-      noop,
-      logUnexpectedRequestError,
     );
   }
 
@@ -439,7 +430,6 @@ function createServerAdapter<
             },
           );
         }
-        cancelUnsentResponseBody(response);
       },
     );
   }
