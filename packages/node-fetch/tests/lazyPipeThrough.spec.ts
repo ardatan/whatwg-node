@@ -56,6 +56,17 @@ describe('lazyPipeThrough', () => {
 });
 
 describe('lazyForwardReadable', () => {
+  it('forwards the entire body when read to completion', async () => {
+    const payload = Buffer.alloc(1024 * 1024, 0x61);
+    const src = Readable.from([payload]);
+    const body = lazyForwardReadable(src, undefined);
+    const chunks: Buffer[] = [];
+    for await (const chunk of body) {
+      chunks.push(chunk as Buffer);
+    }
+    expect(Buffer.concat(chunks).equals(payload)).toBe(true);
+  });
+
   it('does not attach to the source until the body is read', async () => {
     const src = Readable.from(['a', 'b', 'c']);
     let dataListener = false;

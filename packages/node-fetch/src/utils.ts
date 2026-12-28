@@ -190,22 +190,6 @@ function deferBodyReadUntilConsumer(body: Readable, start: () => void, backgroun
     }
   };
   body.on('newListener', onNewListener);
-
-  if (typeof body.iterator === 'function') {
-    const underlyingIterator = body.iterator.bind(body);
-    body.iterator = (...args: Parameters<typeof body.iterator>) => {
-      start();
-      return underlyingIterator(...args);
-    };
-  }
-
-  const underlyingAsyncIterator = body[Symbol.asyncIterator]?.bind(body);
-  if (underlyingAsyncIterator) {
-    body[Symbol.asyncIterator] = () => {
-      start();
-      return underlyingAsyncIterator();
-    };
-  }
 }
 
 function wireForwardReadable(src: Readable, dest: Readable) {
@@ -250,8 +234,11 @@ export function lazyForwardReadable(
       src.resume();
     },
     destroy(err, callback) {
+      if (!wired && typeof src.resume === 'function' && !src.destroyed && !src.readableEnded) {
+        src.resume();
+      }
       if (!src.destroyed) {
-        src.destroy();
+        src.destroy(err ?? undefined);
       }
       callback(err);
     },
