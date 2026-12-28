@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { addAbortSignal, Readable } from 'node:stream';
 import { Busboy, BusboyFileStream } from '@fastify/busboy';
-import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
+import { fakeRejectPromise, handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
 import { hasArrayBufferMethod, hasBufferMethod, hasBytesMethod, PonyfillBlob } from './Blob.js';
 import { PonyfillFile } from './File.js';
 import { getStreamFromFormData, PonyfillFormData, unescapeFormDataName } from './FormData.js';
@@ -189,6 +189,10 @@ export class PonyfillBody<TJSON = any> implements Body {
       return fakePromise(this._chunks);
     }
     if (_body.readable.destroyed) {
+      const errored = _body.readable.errored;
+      if (errored) {
+        return fakeRejectPromise(errored);
+      }
       return fakePromise((this._chunks = []));
     }
     const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -376,6 +380,13 @@ export class PonyfillBody<TJSON = any> implements Body {
   }
 
   buffer(): Promise<Buffer<ArrayBuffer>> {
+    if (this._signal?.aborted) {
+      const reason = this._signal.reason;
+      if (reason instanceof Error && reason.name === 'AbortError') {
+        return fakeRejectPromise(reason);
+      }
+      return fakeRejectPromise(new DOMException('The operation was aborted', 'AbortError'));
+    }
     if (this._buffer) {
       return fakePromise(this._buffer);
     }

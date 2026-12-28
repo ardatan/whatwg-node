@@ -184,6 +184,9 @@ export function fetchUndiciBuffered<TResponseJSON = any, TRequestJSON = any>(
       if (signal?.aborted) {
         throw signal.reason ?? error;
       }
+      if (error instanceof Error && error.name === 'InvalidArgumentError') {
+        throw new TypeError(error.message, { cause: error });
+      }
       throw error;
     });
 }

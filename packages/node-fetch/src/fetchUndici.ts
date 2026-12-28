@@ -117,6 +117,13 @@ function stripWireBodyHeaders(headers: Record<string, string | string[] | undefi
   delete headers['content-length'];
 }
 
+function toFetchRejection(error: unknown): unknown {
+  if (error instanceof Error && error.name === 'InvalidArgumentError') {
+    return new TypeError(error.message, { cause: error });
+  }
+  return error;
+}
+
 function getAgent(): { dispatcher: Dispatcher; ephemeral: boolean } {
   // Leak tests use a fresh agent per request so pools are not retained in the
   // module-level singleton after the suite ends.
@@ -317,7 +324,7 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
 
             // maxRedirections: 0 leaves 3xx to us for Fetch redirect: 'error' | 'manual'.
             if (fetchRequest.redirect === 'error' && location && shouldRedirect(statusCode)) {
-              const redirectError = new Error('Redirects are not allowed');
+              const redirectError = new TypeError('Redirects are not allowed');
               settleReject(redirectError);
               controller.abort(redirectError);
               return;
@@ -388,7 +395,7 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
             }
           },
           onResponseError(_controller, error) {
-            settleReject(error);
+            settleReject(toFetchRejection(error));
             outputStream?.destroy(error);
           },
         },
