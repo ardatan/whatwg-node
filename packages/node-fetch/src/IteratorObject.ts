@@ -151,4 +151,50 @@ export class PonyfillIteratorObject<T> implements IteratorObject<T, undefined, u
     });
     return `${this[Symbol.toStringTag]} ${inspect(record)}`;
   }
+
+  *_chunks(chunkSize: number): IterableIterator<T[], unknown, undefined> {
+    let buffer: T[] = [];
+    for (const value of this.iterableIterator) {
+      buffer.push(value);
+      if (buffer.length === chunkSize) {
+        yield buffer;
+        buffer = [];
+      }
+    }
+    if (buffer.length > 0) {
+      yield buffer;
+    }
+    return undefined;
+  }
+
+  chunks(chunkSize: number): IteratorObject<T[], undefined, unknown> {
+    return new PonyfillIteratorObject(this._chunks(chunkSize), 'IteratorObject');
+  }
+
+  join(separator = ','): string {
+    let result = '';
+    let first = true;
+    for (const value of this.iterableIterator) {
+      if (!first) {
+        result += separator;
+      }
+      result += String(value);
+      first = false;
+    }
+    return result;
+  }
+
+  includes(searchElement: T, skippedElements?: number): boolean {
+    let skipped = 0;
+    for (const value of this.iterableIterator) {
+      if (skippedElements && skipped < skippedElements) {
+        skipped++;
+        continue;
+      }
+      if (value === searchElement) {
+        return true;
+      }
+    }
+    return false;
+  }
 }

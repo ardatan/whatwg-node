@@ -1,5 +1,17 @@
 # @whatwg-node/server
 
+## 0.13.4
+
+### Patch Changes
+
+- [#3957](https://github.com/ardatan/whatwg-node/pull/3957)
+  [`ae6f4a1`](https://github.com/ardatan/whatwg-node/commit/ae6f4a1d8ee490d8ccedd06c69c1bf196f0fafda)
+  Thanks [@Urigo](https://github.com/Urigo)! - Cancel the response body when the
+  client disconnects before the response is ready to be sent. Previously the
+  adapter dropped such a response without reading or cancelling its body, so the
+  source of a streaming body (for example an incremental GraphQL result) was
+  never told to release its resources.
+
 ## 0.13.3
 
 ### Patch Changes

@@ -1,11 +1,12 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
 import { addAbortSignal, Readable } from 'node:stream';
 import { Busboy, BusboyFileStream } from '@fastify/busboy';
 import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
 import { hasArrayBufferMethod, hasBufferMethod, hasBytesMethod, PonyfillBlob } from './Blob.js';
 import { PonyfillFile } from './File.js';
-import { getStreamFromFormData, PonyfillFormData } from './FormData.js';
+import { getStreamFromFormData, PonyfillFormData, unescapeFormDataName } from './FormData.js';
 import { PonyfillReadableStream } from './ReadableStream.js';
 import { fakePromise, isArrayBufferView } from './utils.js';
 
@@ -267,6 +268,7 @@ export class PonyfillBody<TJSON = any> implements Body {
       ...this.options.formDataLimits,
       ...opts?.formDataLimits,
     };
+    const decodeMultipartNames = isMultipartFormData(this.contentType);
     return new Promise((resolve, reject) => {
       const stream = this.body?.readable;
       if (!stream) {
@@ -328,7 +330,7 @@ export class PonyfillBody<TJSON = any> implements Body {
             new Error(`Field value size exceeded: ${formDataLimits?.fieldSize} bytes`),
           );
         }
-        this._formData!.set(name, value);
+        this._formData!.set(decodeParsedFormDataName(name, decodeMultipartNames), value);
       });
 
       bb.on('file', (name, fileStream, filename, _transferEncoding, mimeType) => {
@@ -346,8 +348,12 @@ export class PonyfillBody<TJSON = any> implements Body {
             complete(new Error(`File size limit exceeded: ${formDataLimits?.fileSize} bytes`));
           }
           currFile = null;
-          const file = new PonyfillFile(chunks, filename, { type: mimeType });
-          this._formData!.set(name, file);
+          const fileName =
+            typeof filename === 'string'
+              ? decodeParsedFormDataName(filename, decodeMultipartNames)
+              : filename;
+          const file = new PonyfillFile(chunks, fileName, { type: mimeType });
+          this._formData!.set(decodeParsedFormDataName(name, decodeMultipartNames), file);
         });
       });
 
@@ -581,7 +587,8 @@ function processBodyInit(bodyInit: BodyPonyfillInit | null): {
     };
   }
   if (isFormData(bodyInit)) {
-    const boundary = createFormDataBoundary();
+    // It always has the same length, so a FormData body keeps its size when it is sent again
+    const boundary = randomUUID();
     const contentType = `multipart/form-data; boundary=${boundary}`;
     return {
       bodyType: BodyInitType.FormData,
@@ -618,16 +625,12 @@ function processBodyInit(bodyInit: BodyPonyfillInit | null): {
   throw new Error('Unknown body type');
 }
 
-const FORM_DATA_BOUNDARY_LENGTH = 16;
+function isMultipartFormData(contentType: string | null): boolean {
+  return contentType?.split(';', 1)[0].trim().toLowerCase() === 'multipart/form-data';
+}
 
-function createFormDataBoundary(): string {
-  // A fixed length keeps a resent FormData body the same size, so Content-Length stays valid.
-  const alphabet = '0123456789abcdefghijklmnopqrstuvwxyz';
-  let boundary = '';
-  for (let i = 0; i < FORM_DATA_BOUNDARY_LENGTH; i++) {
-    boundary += alphabet[Math.floor(Math.random() * alphabet.length)];
-  }
-  return boundary;
+function decodeParsedFormDataName(name: string, decodeMultipartNames: boolean): string {
+  return decodeMultipartNames && typeof name === 'string' ? unescapeFormDataName(name) : name;
 }
 
 function isFormData(value: any): value is FormData {
