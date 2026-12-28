@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
-import { deflateRawSync } from 'node:zlib';
 import type { AddressInfo } from 'node:net';
+import { deflateRawSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { fetchPonyfill } from '../src/fetch.js';
 import { closeSharedUndiciAgent } from '../src/fetchUndici.js';

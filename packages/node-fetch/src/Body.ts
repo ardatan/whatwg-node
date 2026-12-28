@@ -49,9 +49,7 @@ export interface PonyfillBodyOptions {
 }
 
 function isPonyfillResponseInstance(body: PonyfillBody): boolean {
-  return (
-    (body as Body & { [Symbol.toStringTag]?: string })[Symbol.toStringTag] === 'Response'
-  );
+  return (body as Body & { [Symbol.toStringTag]?: string })[Symbol.toStringTag] === 'Response';
 }
 
 export class PonyfillBody<TJSON = any> implements Body {

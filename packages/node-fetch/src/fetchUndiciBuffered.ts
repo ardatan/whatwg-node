@@ -4,8 +4,8 @@ import zlib from 'node:zlib';
 import type { Dispatcher } from 'undici';
 import { fakeRejectPromise } from '@whatwg-node/promise-helpers';
 import type { BodyPonyfillInit } from './Body.js';
-import { followHttpRedirect } from './httpRedirect.js';
 import type { UndiciModule } from './getUndici.js';
+import { followHttpRedirect } from './httpRedirect.js';
 import { PonyfillRequest } from './Request.js';
 import { PonyfillResponse } from './Response.js';
 import { shouldRedirect } from './utils.js';
@@ -69,7 +69,10 @@ function redirectMeta(
   return { redirected, url };
 }
 
-function headerValue(headers: Record<string, string | string[] | undefined>, name: string): string | undefined {
+function headerValue(
+  headers: Record<string, string | string[] | undefined>,
+  name: string,
+): string | undefined {
   const v = headers[name];
   return Array.isArray(v) ? v[0] : v;
 }
@@ -135,7 +138,10 @@ export function fetchUndiciBuffered<TResponseJSON = any, TRequestJSON = any>(
         );
       }
 
-      const { redirected, url: responseUrl } = redirectMeta(requestUrl, res as { context?: { history?: URL[] } });
+      const { redirected, url: responseUrl } = redirectMeta(
+        requestUrl,
+        res as { context?: { history?: URL[] } },
+      );
 
       if (fetchRequest.redirect === 'error' && location && shouldRedirect(status)) {
         res.body.resume();

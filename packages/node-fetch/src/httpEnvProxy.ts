@@ -1,10 +1,10 @@
-import { createRequire } from 'node:module';
 import type { Agent } from 'node:http';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { Dispatcher } from 'undici';
 import { HttpProxyAgent } from 'http-proxy-agent';
 import { HttpsProxyAgent } from 'https-proxy-agent';
+import type { Dispatcher } from 'undici';
 import type { PonyfillRequest } from './Request.js';
 
 const DEFAULT_PORTS: Record<string, number> = {
@@ -56,14 +56,17 @@ export function getProxyUrlForUrl(url: URL): string | undefined {
     return undefined;
   }
   if (url.protocol === 'https:') {
-    return process.env.https_proxy ?? process.env.HTTPS_PROXY ?? process.env.http_proxy ?? process.env.HTTP_PROXY;
+    return (
+      process.env.https_proxy ??
+      process.env.HTTPS_PROXY ??
+      process.env.http_proxy ??
+      process.env.HTTP_PROXY
+    );
   }
   return process.env.http_proxy ?? process.env.HTTP_PROXY;
 }
 
-export function resolveNodeHttpAgent(
-  fetchRequest: PonyfillRequest,
-): Agent | false | undefined {
+export function resolveNodeHttpAgent(fetchRequest: PonyfillRequest): Agent | false | undefined {
   if (fetchRequest.agent != null) {
     return fetchRequest.agent;
   }
@@ -92,14 +95,15 @@ export function shouldUseEnvHttpProxyDispatcher(fetchRequest: PonyfillRequest): 
 
 type EnvHttpProxyAgentCtor = new (opts?: Record<string, unknown>) => Dispatcher;
 
-export function createEnvHttpProxyDispatcher(agentOpts: Record<string, unknown>): Dispatcher | null {
+export function createEnvHttpProxyDispatcher(
+  agentOpts: Record<string, unknown>,
+): Dispatcher | null {
   try {
     const require = createRequireFromCwd();
     const undiciRoot = path.dirname(require.resolve('undici/package.json'));
-    const EnvHttpProxyAgent = require(path.join(
-      undiciRoot,
-      'lib/dispatcher/env-http-proxy-agent.js',
-    )) as EnvHttpProxyAgentCtor;
+    const EnvHttpProxyAgent = require(
+      path.join(undiciRoot, 'lib/dispatcher/env-http-proxy-agent.js'),
+    ) as EnvHttpProxyAgentCtor;
     return new EnvHttpProxyAgent(agentOpts);
   } catch {
     return null;

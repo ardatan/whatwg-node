@@ -9,7 +9,11 @@ import { Agent, request } from 'undici';
 
 const SMALL_JSON = JSON.stringify({ data: { user: { id: '1', name: 'Alice' }, items: [1, 2, 3] } });
 const LARGE_JSON = JSON.stringify({
-  items: Array.from({ length: 500 }, (_, i) => ({ id: i, title: `item-${i}`, body: 'x'.repeat(380) })),
+  items: Array.from({ length: 500 }, (_, i) => ({
+    id: i,
+    title: `item-${i}`,
+    body: 'x'.repeat(380),
+  })),
 });
 
 async function loadPonyfill() {
@@ -124,7 +128,8 @@ async function benchmarkScenario(name, serverOpts, concurrency, iterations, tran
 
 async function main() {
   const label =
-    process.env.BENCH_LABEL ?? (process.env.WHATWG_NODE_UNDICI_BUFFERED ? 'after-buffered' : 'dispatch-only');
+    process.env.BENCH_LABEL ??
+    (process.env.WHATWG_NODE_UNDICI_BUFFERED ? 'after-buffered' : 'dispatch-only');
   const { fetchPonyfill, closeSharedUndiciAgent } = await loadPonyfill();
   const agent = new Agent({ connections: 128 });
 

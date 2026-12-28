@@ -46,9 +46,9 @@ way.
 ### Faster HTTP Client in Node.js with HTTP/2 support
 
 On **Node.js**, the default HTTP transport is `node:http`. You can opt in to an optional
-[`undici`](https://www.npmjs.com/package/undici) transport that uses undici's low-level
-`dispatch` API with DNS caching, redirect following, response decompression, and HTTP/2 (not
-`undici.fetch`). Bun and Deno keep using their native fetch / `node:http` fallback.
+[`undici`](https://www.npmjs.com/package/undici) transport that uses undici's low-level `dispatch`
+API with DNS caching, redirect following, response decompression, and HTTP/2 (not `undici.fetch`).
+Bun and Deno keep using their native fetch / `node:http` fallback.
 
 Install undici, then enable the transport explicitly:
 
@@ -61,8 +61,9 @@ WHATWG_NODE_ENABLE_UNDICI=1 node app.js
 ```
 
 ```ts
-globalThis[Symbol.for('whatwg-node.enable-undici')] = true
 import { fetch } from '@whatwg-node/fetch'
+
+globalThis[Symbol.for('whatwg-node.enable-undici')] = true
 ```
 
 Both paths honor `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` when no custom `agent` is set on the
@@ -70,8 +71,8 @@ request. Disable the undici transport with `WHATWG_NODE_DISABLE_UNDICI=1` or
 `globalThis[Symbol.for('whatwg-node.disable-undici')] = true` (used by WPT).
 
 An optional buffered fast path (`WHATWG_NODE_UNDICI_BUFFERED=1` or
-`Symbol.for('whatwg-node.enable-undici-buffered')`) buffers small non-streaming response bodies
-when the undici transport is enabled.
+`Symbol.for('whatwg-node.enable-undici-buffered')`) buffers small non-streaming response bodies when
+the undici transport is enabled.
 
 ### Handling file uploads with Fetch API
 

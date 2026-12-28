@@ -70,7 +70,11 @@ function loadInterceptors(require: NodeRequire, undiciRoot: string): UndiciInter
  */
 function bindDispatcherRequest(require: NodeRequire, undiciRoot: string): UndiciRequestFn {
   const apiRequest = require(path.join(undiciRoot, 'lib/api/api-request.js')) as {
-    (this: Dispatcher, opts: Record<string, unknown>, callback?: (err: Error | null, data: UndiciRequestResult) => void): Promise<UndiciRequestResult> | void;
+    (
+      this: Dispatcher,
+      opts: Record<string, unknown>,
+      callback?: (err: Error | null, data: UndiciRequestResult) => void,
+    ): Promise<UndiciRequestResult> | void;
   };
   const util = require(path.join(undiciRoot, 'lib/core/util.js')) as {
     parseURL: (url: string | URL | object) => URL;

@@ -4,12 +4,12 @@ import zlib from 'node:zlib';
 import type { Dispatcher } from 'undici';
 import { fakeRejectPromise } from '@whatwg-node/promise-helpers';
 import { getHttpsCheckServerIdentity } from './checkServerIdentity.js';
+import { canUseBufferedUndiciRequest, fetchUndiciBuffered } from './fetchUndiciBuffered.js';
+import { getUndici } from './getUndici.js';
 import { createEnvHttpProxyDispatcher } from './httpEnvProxy.js';
 import { followHttpRedirect } from './httpRedirect.js';
-import { getUndici } from './getUndici.js';
 import { PonyfillRequest } from './Request.js';
 import { PonyfillResponse } from './Response.js';
-import { canUseBufferedUndiciRequest, fetchUndiciBuffered } from './fetchUndiciBuffered.js';
 import {
   DEFAULT_ACCEPT_ENCODING,
   destroyOnAbort,
@@ -349,11 +349,7 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
             const locationHeader = responseHeaders.location;
             const location = Array.isArray(locationHeader) ? locationHeader[0] : locationHeader;
 
-            if (
-              fetchRequest.redirect === 'follow' &&
-              location &&
-              shouldRedirect(statusCode)
-            ) {
+            if (fetchRequest.redirect === 'follow' && location && shouldRedirect(statusCode)) {
               pendingRedirect = { location, statusCode };
               return;
             }
@@ -409,7 +405,9 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
             const response = new PonyfillResponse(outputStream, {
               status: statusCode,
               statusText,
-              headers: rawDeflate ? responseHeadersOut : (responseHeaders as Record<string, string>),
+              headers: rawDeflate
+                ? responseHeadersOut
+                : (responseHeaders as Record<string, string>),
               url: responseUrl,
               signal,
             });
