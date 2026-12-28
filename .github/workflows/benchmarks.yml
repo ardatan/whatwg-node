@@ -13,44 +13,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  server:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario:
-          - native
-          - ponyfill
-          - undici
-          - uws
-          - vanilla
-    steps:
-      - name: Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Setup env
-        uses: the-guild-org/shared-config/setup@v1
-        with:
-          install-command: bash scripts/ci-npm-install.sh
-          node-version-file: .node-version
-      - name: Build Packages
-        run: npm run build
-      - name: Setup K6
-        run: |
-          wget https://github.com/grafana/k6/releases/download/v0.50.0/k6-v0.50.0-linux-amd64.deb
-          sudo apt-get update
-          sudo apt-get install ./k6-v0.50.0-linux-amd64.deb
-      - name: Start Benchmark
-        working-directory: ./benchmarks/server
-        run: |
-          npm run test
-        env:
-          SCENARIO: ${{ matrix.scenario }}
-          NODE_NO_WARNINGS: true
-          NODE_ENV: production
-          GITHUB_PR: ${{ github.event.number }}
-          GITHUB_SHA: ${{ github.sha }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
   node-fetch:
     runs-on: ubuntu-latest
     strategy:
