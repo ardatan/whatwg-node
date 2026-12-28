@@ -5,7 +5,7 @@
  */
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { evaluate, renderMarkdown, type BenchResults, type SuiteName } from './gate.ts';
+import { evaluate, parseResults, renderMarkdown, type SuiteName } from './gate.ts';
 import { suites } from './suites.ts';
 
 const name = process.argv[2] as SuiteName;
@@ -18,7 +18,7 @@ const defaultPath = (extension: string) =>
 const input = process.argv[3] ?? defaultPath('json');
 const output = process.argv[4] ?? defaultPath('md');
 
-const results = JSON.parse(readFileSync(input, 'utf8')) as BenchResults;
+const results = parseResults(readFileSync(input, 'utf8'), name);
 const baseLabel = process.env['BASE_LABEL'] || 'base';
 const gate = evaluate(results, suite, baseLabel, process.env['REQUIRE_BASE'] === 'true');
 

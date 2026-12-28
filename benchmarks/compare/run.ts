@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import type { ClientRequest } from './fetch/client.ts';
 import { fetchScenarios } from './fetch/scenarios.ts';
 import { mergeSlices, type BenchResults, type Sample, type SuiteName } from './gate.ts';
-import { Child } from './ipc.ts';
+import { Child, stopAll } from './ipc.ts';
 import { serverScenarios, uwsScenarios, type ServerScenario } from './server/scenarios.ts';
 import type { ServerKind } from './server/target.ts';
 
@@ -47,7 +47,7 @@ interface Suite {
 }
 
 async function createFetchSuite(): Promise<Suite> {
-  const upstream = new Child('./fetch/upstream.ts', []);
+  const upstream = new Child(new URL('./fetch/upstream.ts', import.meta.url), []);
   const { port } = await upstream.receive<{ port: number }>();
   const origin = `http://127.0.0.1:${port}`;
   return {
@@ -56,7 +56,12 @@ async function createFetchSuite(): Promise<Suite> {
     rounds: 8,
     slices: 30,
     async start({ id, root }, scenario) {
-      const child = new Child('./fetch/client.ts', [id, scenario, origin, root ?? '']);
+      const child = new Child(new URL('./fetch/client.ts', import.meta.url), [
+        id,
+        scenario,
+        origin,
+        root ?? '',
+      ]);
       await child.receive();
       return {
         child,
@@ -114,7 +119,7 @@ async function verifyResponse(contender: string, scenario: ServerScenario, port:
 
 async function startServer(kind: ServerKind, scenarioId: string, root = ''): Promise<Running> {
   const scenario = serverScenarios[scenarioId]!;
-  const child = new Child('./server/target.ts', [kind, scenarioId, root]);
+  const child = new Child(new URL('./server/target.ts', import.meta.url), [kind, scenarioId, root]);
   const { port } = await child.receive<{ port: number }>();
   await verifyResponse(kind, scenario, port);
   return {
@@ -206,7 +211,7 @@ async function measureRound(scenario: string, round: number): Promise<Sample[][]
     }
     return taken;
   } finally {
-    await Promise.all(running.map(({ child }) => child.stop()));
+    await stopAll(running.map(({ child }) => child));
   }
 }
 

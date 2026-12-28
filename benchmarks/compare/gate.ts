@@ -73,6 +73,15 @@ export const SUBJECT = 'pr';
 /** See "Noise margin" in README.md for the measurements behind this value. */
 export const NOISE_MARGIN = 0.05;
 
+/** Different suites share scenario ids, so a wrong file could otherwise pass as this suite. */
+export function parseResults(json: string, suite: SuiteName): BenchResults {
+  const results = JSON.parse(json) as BenchResults;
+  if (results.suite !== suite) {
+    throw new Error(`Expected results of the ${suite} suite, received ${results.suite}`);
+  }
+  return results;
+}
+
 export function median(values: number[]): number {
   if (!values.length) {
     return Number.NaN;
@@ -133,6 +142,10 @@ export function evaluate(
     const own = byContender?.[SUBJECT];
     if (!own?.length) {
       failures.push(`${name}: no result for this PR`);
+      continue;
+    }
+    if (own.length !== results.rounds) {
+      failures.push(`${name}: ${own.length} of ${results.rounds} rounds measured`);
       continue;
     }
     const others = [

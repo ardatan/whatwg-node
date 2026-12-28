@@ -2,6 +2,7 @@ import { describe, expect, it } from '@jest/globals';
 import {
   evaluate,
   NOISE_MARGIN,
+  parseResults,
   renderMarkdown,
   type BenchResults,
   type Sample,
@@ -25,7 +26,7 @@ const results = (samples: Record<string, Sample[][]>): BenchResults => ({
   suite: 'fetch',
   node: 'v26.0.0',
   cpu: 'Test CPU (4 CPUs)',
-  rounds: 3,
+  rounds: samples['pr']?.length ?? 0,
   samples: { json: samples },
 });
 
@@ -188,6 +189,19 @@ describe('benchmark gate', () => {
       expect(markdown).toContain('_Compared with the base only._');
       expect(markdown).toContain('slower than `master`.');
     });
+  });
+
+  it('fails when every contender misses the same round', () => {
+    const data = results({ pr: rounds(1000, 1000), rival: rounds(1000, 1000) });
+    expect(evaluate({ ...data, rounds: 3 }, suite).failures).toEqual([
+      'GET JSON: 2 of 3 rounds measured',
+    ]);
+  });
+
+  it('rejects the results of another suite', () => {
+    const json = JSON.stringify(results({}));
+    expect(parseResults(json, 'fetch').suite).toBe('fetch');
+    expect(() => parseResults(json, 'uws')).toThrow('Expected results of the uws suite');
   });
 
   it('says that nothing was compared with the base when it was not measured', () => {
