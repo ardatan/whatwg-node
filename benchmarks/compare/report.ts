@@ -1,7 +1,7 @@
 /**
  * Render the results of `run.ts` as Markdown and exit with 1 when the gate fails.
  *
- * Env: BASE_LABEL, HEAD_SHA, RUN_URL, GITHUB_STEP_SUMMARY (all optional).
+ * Env: BASE_LABEL, REQUIRE_BASE, HEAD_SHA, RUN_URL, GITHUB_STEP_SUMMARY (all optional).
  */
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,7 @@ const output = process.argv[4] ?? defaultPath('md');
 
 const results = JSON.parse(readFileSync(input, 'utf8')) as BenchResults;
 const baseLabel = process.env['BASE_LABEL'] || 'base';
-const gate = evaluate(results, suite, baseLabel);
+const gate = evaluate(results, suite, baseLabel, process.env['REQUIRE_BASE'] === 'true');
 
 const { HEAD_SHA, RUN_URL, GITHUB_STEP_SUMMARY } = process.env;
 const source = [

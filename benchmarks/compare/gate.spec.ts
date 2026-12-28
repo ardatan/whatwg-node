@@ -130,6 +130,15 @@ describe('benchmark gate', () => {
     ).toHaveLength(1);
   });
 
+  it('fails without base results when they are required', () => {
+    const data = results({ pr: rounds(700), rival: rounds(1000) });
+    const known = { ...suite, knownBehind: ['json/rival'] };
+    expect(evaluate(data, known, '`master`').failures).toEqual([]);
+    expect(evaluate(data, known, '`master`', true).failures).toEqual([
+      'GET JSON: incomplete result for `master`',
+    ]);
+  });
+
   it('says that nothing was compared with the base when it was not measured', () => {
     const data = results({ pr: rounds(1500), rival: rounds(1000) });
     expect(renderMarkdown(data, suite, evaluate(data, suite))).toContain('No base build');

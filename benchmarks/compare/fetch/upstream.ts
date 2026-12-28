@@ -40,6 +40,10 @@ const server = createServer((req, res) => {
       });
       return;
     }
+    case '/echo':
+      res.writeHead(200, { 'content-type': req.headers['content-type'] });
+      req.pipe(res);
+      return;
     default:
       res.writeHead(404).end();
   }

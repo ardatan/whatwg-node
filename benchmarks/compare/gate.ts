@@ -97,6 +97,8 @@ export function evaluate(
   results: BenchResults,
   suite: SuiteDefinition,
   baseLabel = 'base',
+  /** Fail when the base was not measured, instead of skipping that comparison. */
+  requireBase = false,
 ): GateResult {
   const comparisons: Comparison[] = [];
   const failures: string[] = [];
@@ -110,7 +112,7 @@ export function evaluate(
       continue;
     }
     const others = [
-      ...(results.samples[scenario]![BASE] ? [BASE] : []),
+      ...(requireBase || byContender![BASE] ? [BASE] : []),
       ...Object.keys(suite.competitors),
     ];
     for (const against of others) {

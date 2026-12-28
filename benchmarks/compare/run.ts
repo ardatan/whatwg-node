@@ -50,11 +50,11 @@ async function createFetchSuite(): Promise<Suite> {
     contenders: [...ours, { id: 'undici' }, { id: 'native' }],
     scenarios: Object.keys(fetchScenarios),
     async start({ id, root }, scenario) {
-      const child = new Child('./fetch/client.ts', [id, scenario, root ?? '']);
+      const child = new Child('./fetch/client.ts', [id, scenario, origin, root ?? '']);
       await child.receive();
       return {
         child,
-        drive: durationMs => child.request<Sample>({ origin, durationMs } satisfies ClientRequest),
+        drive: durationMs => child.request<Sample>({ durationMs } satisfies ClientRequest),
       };
     },
     stop: () => upstream.stop(),
@@ -79,8 +79,14 @@ async function load(port: number, { request }: ServerScenario, durationMs: numbe
   if (statuses.join() !== '200') {
     throw new Error(`Unexpected status codes: ${statuses.join() || 'none'}`);
   }
+  // Every slice ends with one aborted request per connection. Anything else is a failure.
+  const { 'aborted due to deadline': _aborted, ...errors } = result.errorDistribution;
+  if (Object.keys(errors).length) {
+    throw new Error(`Requests failed: ${JSON.stringify(errors)}`);
+  }
   return {
-    rps: result.summary.requestsPerSec as number,
+    // summary.requestsPerSec also counts the aborted requests.
+    rps: result.statusCodeDistribution['200'] / result.summary.total,
     p50: result.latencyPercentiles.p50 * 1000,
     p99: result.latencyPercentiles.p99 * 1000,
   };

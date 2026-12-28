@@ -3,7 +3,12 @@ import { announce, onRequest } from '../ipc.ts';
 import { loadBuilt } from '../load.ts';
 import { fetchScenarios, type FetchImplementation } from './scenarios.ts';
 
-const [contender, scenarioId, root] = process.argv.slice(2) as [string, string, string];
+const [contender, scenarioId, origin, root] = process.argv.slice(2) as [
+  string,
+  string,
+  string,
+  string,
+];
 const scenario = fetchScenarios[scenarioId]!;
 
 async function loadImplementation(): Promise<FetchImplementation> {
@@ -22,7 +27,7 @@ async function loadImplementation(): Promise<FetchImplementation> {
 
 const api = await loadImplementation();
 
-async function drive(origin: string, durationMs: number) {
+async function drive(durationMs: number) {
   const latencies: number[] = [];
   const start = performance.now();
   const deadline = start + durationMs;
@@ -41,13 +46,12 @@ async function drive(origin: string, durationMs: number) {
 }
 
 export interface ClientRequest {
-  origin: string;
   durationMs: number;
 }
 
-onRequest<ClientRequest>(async ({ origin, durationMs }) => {
+onRequest<ClientRequest>(async ({ durationMs }) => {
   const cpu = process.cpuUsage();
-  const { latencies, elapsedMs } = await drive(origin, durationMs);
+  const { latencies, elapsedMs } = await drive(durationMs);
   const { user, system } = process.cpuUsage(cpu);
   latencies.sort((a, b) => a - b);
   const percentile = (p: number) => latencies[Math.floor((latencies.length - 1) * p)]!;
@@ -59,4 +63,5 @@ onRequest<ClientRequest>(async ({ origin, durationMs }) => {
   } satisfies Sample;
 });
 
+await scenario.verify?.(api, origin);
 announce({ ready: true });

@@ -50,6 +50,9 @@ The margin comes from comparing two builds of the same commit, on Node 26 on a 4
 `server` runs and one `fetch` run, 17 comparisons. The results were off by 1.2% (root mean square)
 and 2.1% at most. 5% is about four times the first number.
 
-That is a small sample, `fetch` rests on a single run, and none of it is from a GitHub runner. The
-comment shows the range over the rounds, and the raw samples are in the workflow artifact. Use them
-to check the margin: a pull request that does not touch `packages` compares two equal builds.
+That is a small sample, and `fetch` rests on a single run. The first run on a GitHub runner was
+noisier: 3.0% (root mean square) and 7.6% at most over 9 comparisons of equal builds. So 5% can fail
+a pull request that changes nothing, and the value still has to be settled.
+
+The comment shows the range over the rounds, and the raw samples are in the workflow artifact. Use
+them to check the margin: a pull request that does not touch `packages` compares two equal builds.
