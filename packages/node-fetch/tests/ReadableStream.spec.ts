@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { setTimeout } from 'node:timers/promises';
 import { describe, expect, it } from '@jest/globals';
+import { createDeferredPromise } from '@whatwg-node/promise-helpers';
 import { PonyfillReadableStream } from '../src/ReadableStream.js';
 import { PonyfillTextEncoderStream } from '../src/TextEncoderDecoderStream.js';
 import { PonyfillTransformStream } from '../src/TransformStream.js';
@@ -36,66 +37,43 @@ describe('ReadableStream', () => {
     expect(chunksStr).toBe(`{"cnt":0}{"cnt":1}{"cnt":2}{"cnt":3}`);
   });
   it('should send data from start and push lazily', async () => {
-    let interval: any;
-    const timeoutSignal = new AbortController();
-    let pullCount = 0;
-    let active: boolean;
-    const rs = new PonyfillReadableStream({
+    let startController: ReadableStreamController<Uint8Array<ArrayBuffer>> | undefined;
+    const pulls: { enqueueAndFinish(chunk: string): void }[] = [];
+    const rs = new PonyfillReadableStream<Uint8Array<ArrayBuffer>>({
       start(controller) {
-        let startCount = 0;
-        interval = setInterval(() => {
-          controller.enqueue(Buffer.from(`startCount: ${startCount++}\n`));
-        }, 300);
+        startController = controller;
       },
       pull(controller) {
-        if (active) {
-          throw new Error('There is still a timeout running');
-        }
-        active = true;
-        return setTimeout(1200, undefined, { signal: timeoutSignal.signal }).then(
-          () => {
-            controller.enqueue(Buffer.from(`pullCount: ${pullCount++}\n`));
-            active = false;
+        const { promise, resolve } = createDeferredPromise();
+        pulls.push({
+          enqueueAndFinish(chunk) {
+            controller.enqueue(Buffer.from(chunk));
+            resolve();
           },
-          () => {},
-        );
-      },
-      cancel() {
-        clearInterval(interval);
-        timeoutSignal.abort();
+        });
+        return promise;
       },
     });
     const reader = rs.getReader();
-    let chunksStr = '';
-    while (true) {
-      const { value } = await reader.read();
-      const valueStr = Buffer.from(value as Buffer).toString('utf-8');
-      chunksStr += valueStr;
-      if (chunksStr.includes('pullCount: 3')) {
-        await reader.cancel();
-        break;
-      }
+    /** Wait for a chunk first, then produce it, so each chunk is read on its own. */
+    async function readWhile(produce: () => void) {
+      const result$ = reader.read();
+      produce();
+      const { value } = await result$;
+      return Buffer.from(value!).toString('utf-8');
     }
-    expect(chunksStr).toBe(`startCount: 0
-startCount: 1
-startCount: 2
-pullCount: 0
-startCount: 3
-startCount: 4
-startCount: 5
-startCount: 6
-pullCount: 1
-startCount: 7
-startCount: 8
-startCount: 9
-startCount: 10
-pullCount: 2
-startCount: 11
-startCount: 12
-startCount: 13
-startCount: 14
-pullCount: 3
-`);
+
+    for (let pullCount = 0; pullCount < 4; pullCount++) {
+      for (let i = 0; i < 3; i++) {
+        const chunk = `pull ${pullCount} is running, chunk ${i} from start`;
+        expect(await readWhile(() => startController!.enqueue(Buffer.from(chunk)))).toBe(chunk);
+        // Reading does not start another pull while one is running
+        expect(pulls).toHaveLength(pullCount + 1);
+      }
+      const chunk = `chunk from pull ${pullCount}`;
+      expect(await readWhile(() => pulls[pullCount]!.enqueueAndFinish(chunk))).toBe(chunk);
+    }
+    await reader.cancel();
   });
   it('should send data from start without pull lazily', async () => {
     let interval: any;
