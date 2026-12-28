@@ -2,6 +2,7 @@
 '@whatwg-node/node-fetch': patch
 ---
 
-Improve `node:http` response body handling for JSON consumers: accumulate response
-chunks while streaming so `.json()` can parse from a buffer without re-reading the
-PassThrough, and parse JSON directly when a buffer is already available.
+Fix response body truncation when buffering transport chunks on `node:http`: collect
+the full body through a `Transform` tap (safe for stream readers), not a late `'data'`
+listener. JSON consumers can still parse from the accumulated buffer when the body
+was not read from the stream first.

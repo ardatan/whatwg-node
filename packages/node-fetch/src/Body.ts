@@ -2,7 +2,7 @@
 import { Buffer } from 'node:buffer';
 import { addAbortSignal, Readable } from 'node:stream';
 import { Busboy, BusboyFileStream } from '@fastify/busboy';
-import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
+import { fakeRejectPromise, handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
 import { hasArrayBufferMethod, hasBufferMethod, hasBytesMethod, PonyfillBlob } from './Blob.js';
 import { PonyfillFile } from './File.js';
 import { getStreamFromFormData, PonyfillFormData } from './FormData.js';
@@ -370,6 +370,13 @@ export class PonyfillBody<TJSON = any> implements Body {
   }
 
   buffer(): Promise<Buffer<ArrayBuffer>> {
+    if (this._signal?.aborted) {
+      const reason = this._signal.reason;
+      if (reason != null) {
+        return fakeRejectPromise(reason);
+      }
+      return fakeRejectPromise(new TypeError('The operation was aborted'));
+    }
     if (this._buffer) {
       return fakePromise(this._buffer);
     }
@@ -435,7 +442,7 @@ export class PonyfillBody<TJSON = any> implements Body {
    * `.json()` does not need to re-read the PassThrough.
    */
   _applyTransportBuffer(buffer: Buffer): void {
-    if (this.bodyUsed || this._buffer != null) {
+    if (this.bodyUsed || this._buffer != null || this._signal?.aborted) {
       return;
     }
     this._buffer = buffer as Buffer<ArrayBuffer>;

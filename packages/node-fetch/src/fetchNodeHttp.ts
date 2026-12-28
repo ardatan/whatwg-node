@@ -9,7 +9,7 @@ import { PonyfillHeaders } from './Headers.js';
 import { PonyfillRequest, RequestPonyfillInit } from './Request.js';
 import { PonyfillResponse } from './Response.js';
 import {
-  attachBufferedBodyOnEnd,
+  createBufferedBodyTransform,
   isStreamingResponseContentType,
 } from './responseBodyAccumulator.js';
 import { PonyfillURL } from './URL.js';
@@ -302,6 +302,32 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
 
         outputStream ||= new PassThrough();
 
+        const statusCode = nodeResponse.statusCode || 200;
+        let statusText = nodeResponse.statusMessage || STATUS_CODES[statusCode];
+        if (statusText == null) {
+          statusText = '';
+        }
+
+        const collectBody = !isStreamingResponseContentType(nodeResponse.headers['content-type']);
+        const transportBufferTarget: { response?: PonyfillResponse } = {};
+        let bodyReadable: Readable = outputStream;
+        if (collectBody) {
+          const bodyTap = createBufferedBodyTransform(buffer => {
+            transportBufferTarget.response?._applyTransportBuffer(buffer);
+          });
+          outputStream.pipe(bodyTap);
+          bodyReadable = bodyTap;
+        }
+
+        const ponyfillResponse = new PonyfillResponse(bodyReadable, {
+          status: statusCode,
+          statusText,
+          headers: nodeResponse.headers as Record<string, string>,
+          url: fetchRequest.url,
+          signal,
+        });
+        transportBufferTarget.response = ponyfillResponse;
+
         pipeThrough({
           src: nodeResponse,
           dest: outputStream,
@@ -313,26 +339,13 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
             if (!outputStream.destroyed) {
               outputStream.destroy(e);
             }
+            if (bodyReadable !== outputStream && !bodyReadable.destroyed) {
+              bodyReadable.destroy(e);
+            }
             reject(e);
           },
         });
 
-        const statusCode = nodeResponse.statusCode || 200;
-        let statusText = nodeResponse.statusMessage || STATUS_CODES[statusCode];
-        if (statusText == null) {
-          statusText = '';
-        }
-        const ponyfillResponse = new PonyfillResponse(outputStream || nodeResponse, {
-          status: statusCode,
-          statusText,
-          headers: nodeResponse.headers as Record<string, string>,
-          url: fetchRequest.url,
-          signal,
-        });
-        const bodySink = outputStream || nodeResponse;
-        if (bodySink && !isStreamingResponseContentType(nodeResponse.headers['content-type'])) {
-          attachBufferedBodyOnEnd(bodySink, ponyfillResponse);
-        }
         resolve(ponyfillResponse);
       });
 
