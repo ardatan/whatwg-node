@@ -139,6 +139,35 @@ describe('benchmark gate', () => {
     ]);
   });
 
+  describe('suite without competitors', () => {
+    const baseOnly = { ...suite, competitors: {}, note: 'Compared with the base only.' };
+
+    it('fails only on a regression against the base', () => {
+      const against = (rps: number) =>
+        evaluate(results({ pr: rounds(rps), base: rounds(1000) }), baseOnly).failures;
+      expect(against(justInside)).toEqual([]);
+      expect(against(justOutside)).toHaveLength(1);
+    });
+
+    it('fails when there is no base either', () => {
+      expect(evaluate(results({ pr: rounds(1000) }), baseOnly).failures).toEqual([
+        'GET JSON: nothing to compare with',
+      ]);
+    });
+
+    it('says what it is compared with', () => {
+      const data = results({ pr: rounds(1000), base: rounds(1000) });
+      const markdown = renderMarkdown(
+        data,
+        baseOnly,
+        evaluate(data, baseOnly, '`master`'),
+        '`master`',
+      );
+      expect(markdown).toContain('_Compared with the base only._');
+      expect(markdown).toContain('slower than `master`.');
+    });
+  });
+
   it('says that nothing was compared with the base when it was not measured', () => {
     const data = results({ pr: rounds(1500), rival: rounds(1000) });
     expect(renderMarkdown(data, suite, evaluate(data, suite))).toContain('No base build');

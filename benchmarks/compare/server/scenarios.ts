@@ -66,3 +66,13 @@ export const serverScenarios: Record<string, ServerScenario> = {
       },
   },
 };
+
+/**
+ * The uWebSockets.js path has its own code for reading a body, for sending a string and
+ * for sending a stream. GET plain text would take the same path as GET JSON.
+ */
+export const uwsScenarios: Record<string, ServerScenario> = {
+  json: serverScenarios['json']!,
+  'post-json': serverScenarios['post-json']!,
+  stream: serverScenarios['stream']!,
+};

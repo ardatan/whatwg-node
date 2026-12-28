@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { ClientRequest } from './fetch/client.ts';
 import { fetchScenarios } from './fetch/scenarios.ts';
-import { mergeSlices, type BenchResults, type Sample } from './gate.ts';
+import { mergeSlices, type BenchResults, type Sample, type SuiteName } from './gate.ts';
 import { Child } from './ipc.ts';
-import { serverScenarios, type ServerScenario } from './server/scenarios.ts';
+import { serverScenarios, uwsScenarios, type ServerScenario } from './server/scenarios.ts';
+import type { ServerKind } from './server/target.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const headDir = resolve(here, '../..');
@@ -110,38 +111,55 @@ async function verifyResponse(contender: string, scenario: ServerScenario, port:
   }
 }
 
+async function startServer(kind: ServerKind, scenarioId: string, root = ''): Promise<Running> {
+  const scenario = serverScenarios[scenarioId]!;
+  const child = new Child('./server/target.ts', [kind, scenarioId, root]);
+  const { port } = await child.receive<{ port: number }>();
+  await verifyResponse(kind, scenario, port);
+  return {
+    child,
+    async drive(durationMs) {
+      const before = await child.request<NodeJS.CpuUsage>({});
+      const started = performance.now();
+      const sample = await load(port, scenario, durationMs);
+      const elapsedMs = performance.now() - started;
+      // Also rejects when the server crashed after its last response.
+      const after = await child.request<NodeJS.CpuUsage>({});
+      const cpuMs = (after.user + after.system - before.user - before.system) / 1000;
+      return { ...sample, cpu: cpuMs / elapsedMs };
+    },
+  };
+}
+
 async function createServerSuite(): Promise<Suite> {
   return {
     contenders: [...ours, { id: 'srvx' }],
     scenarios: Object.keys(serverScenarios),
     rounds: 9,
     slices: 40,
-    async start({ id, root }, scenarioId) {
-      const scenario = serverScenarios[scenarioId]!;
-      const child = new Child('./server/target.ts', [id, scenarioId, root ?? '']);
-      const { port } = await child.receive<{ port: number }>();
-      await verifyResponse(id, scenario, port);
-      return {
-        child,
-        async drive(durationMs) {
-          const before = await child.request<NodeJS.CpuUsage>({});
-          const started = performance.now();
-          const sample = await load(port, scenario, durationMs);
-          const elapsedMs = performance.now() - started;
-          const after = await child.request<NodeJS.CpuUsage>({});
-          const cpuMs = (after.user + after.system - before.user - before.system) / 1000;
-          return { ...sample, cpu: cpuMs / elapsedMs };
-        },
-      };
-    },
+    start: ({ id, root }, scenario) => startServer(id === 'srvx' ? 'srvx' : 'node', scenario, root),
   };
 }
 
-const suiteName = process.argv[2];
-if (suiteName !== 'fetch' && suiteName !== 'server') {
-  throw new Error('Usage: node run.ts <fetch|server>');
+async function createUWSSuite(): Promise<Suite> {
+  if (!baseDir) {
+    throw new Error('The uws suite only compares with the base. Set BENCH_BASE_DIR.');
+  }
+  return {
+    contenders: ours,
+    scenarios: Object.keys(uwsScenarios),
+    rounds: 9,
+    slices: 60,
+    start: ({ root }, scenario) => startServer('uws', scenario, root),
+  };
 }
-const suite = await (suiteName === 'fetch' ? createFetchSuite() : createServerSuite());
+
+const createSuite = { fetch: createFetchSuite, server: createServerSuite, uws: createUWSSuite };
+const suiteName = process.argv[2] as SuiteName;
+if (!(suiteName in createSuite)) {
+  throw new Error('Usage: node run.ts <fetch|server|uws>');
+}
+const suite = await createSuite[suiteName]();
 const only = process.env.BENCH_SCENARIOS?.split(',');
 const { contenders } = suite;
 const rounds = envNumber('BENCH_ROUNDS', suite.rounds);

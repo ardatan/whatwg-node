@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [fetch, server]
+        suite: [fetch, server, uws]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,8 +50,8 @@ jobs:
           node-version-file: .node-version
       - name: Build
         run: npm run build
+      # A manual run has no merge commit, so it compares with the previous commit.
       - name: Build the base commit
-        if: github.event_name == 'pull_request'
         env:
           BASE_DIR: ${{ runner.temp }}/base
           HUSKY: 0
@@ -63,7 +63,7 @@ jobs:
           npm run build
           echo "BENCH_BASE_DIR=$BASE_DIR" >> "$GITHUB_ENV"
       - name: Install oha
-        if: matrix.suite == 'server'
+        if: matrix.suite != 'fetch'
         env:
           OHA_VERSION: v1.17.0
           OHA_SHA256: 85c6eb98066b8c8bd513b2dd96fafd8f9863249ea653606bae1ca2e3a75c43d2
@@ -80,8 +80,9 @@ jobs:
       # Also writes the job summary, which is where fork pull requests see the table.
       - name: Gate
         env:
-          BASE_LABEL: '`${{ github.base_ref }}`'
-          REQUIRE_BASE: ${{ github.event_name == 'pull_request' }}
+          BASE_LABEL:
+            ${{ github.base_ref && format('`{0}`', github.base_ref) || 'the previous commit' }}
+          REQUIRE_BASE: true
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           RUN_URL:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -119,12 +120,18 @@ jobs:
         with:
           name: benchmark-comparison-server
           path: results/server
+      - name: Download the uws report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmark-comparison-uws
+          path: results/uws
       - name: Report a suite that did not finish
         env:
           RUN_URL:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          for suite in fetch server; do
+          for suite in fetch server uws; do
             if [ ! -s "results/$suite/$suite.md" ]; then
               mkdir -p "results/$suite"
               printf '### 📊 %s\n\n**❌ The benchmark did not finish.** See the [workflow run](%s).\n' \
@@ -138,3 +145,4 @@ jobs:
           path: |
             results/fetch/fetch.md
             results/server/server.md
+            results/uws/uws.md

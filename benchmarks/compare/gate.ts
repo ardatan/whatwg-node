@@ -19,7 +19,7 @@ export interface Sample {
   cpu: number;
 }
 
-export type SuiteName = 'fetch' | 'server';
+export type SuiteName = 'fetch' | 'server' | 'uws';
 
 export interface BenchResults {
   suite: SuiteName;
@@ -34,7 +34,9 @@ export interface SuiteDefinition {
   /** Row label of the PR's own build. */
   subject: string;
   scenarios: Record<string, { name: string }>;
-  /** Contender id to row label. */
+  /** Shown below the title. */
+  note?: string;
+  /** Contender id to row label. Empty when the suite only compares with the base. */
   competitors: Record<string, string>;
   /**
    * `scenario/competitor` pairs where master was already slower when the pair was
@@ -115,6 +117,9 @@ export function evaluate(
       ...(requireBase || byContender![BASE] ? [BASE] : []),
       ...Object.keys(suite.competitors),
     ];
+    if (!others.length) {
+      failures.push(`${name}: nothing to compare with`);
+    }
     for (const against of others) {
       const other = byContender![against];
       const ratios = own.map((slices, round) => pairedRatio(slices, other?.[round]));
@@ -177,6 +182,9 @@ export function renderMarkdown(
   const margin = `${Math.round(NOISE_MARGIN * 100)}%`;
 
   const lines = [`### 📊 ${suite.title}`, ''];
+  if (suite.note) {
+    lines.push(`_${suite.note}_`, '');
+  }
   if (gate.failures.length) {
     lines.push('**❌ Gate failed**', '', ...gate.failures.map(failure => `- ${failure}`));
   } else {
@@ -189,8 +197,9 @@ export function renderMarkdown(
       `**⚠️ Still slower than a competitor in ${knownBehind} known ${knownBehind === 1 ? 'comparison' : 'comparisons'}**`,
     );
   }
-  lines.push('');
-
+  if (Object.keys(suite.competitors).length) {
+    lines.push('');
+  }
   for (const [id, label] of Object.entries(suite.competitors)) {
     const pairs = gate.comparisons.filter(c => c.against === id);
     const ahead = pairs.filter(c => c.ratio >= 1).length;

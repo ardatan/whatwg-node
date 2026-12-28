@@ -6,6 +6,7 @@
   "scripts": {
     "bench:fetch": "node run.ts fetch",
     "bench:server": "node run.ts server",
+    "bench:uws": "node run.ts uws",
     "check": "tsc -p tsconfig.json",
     "report": "node report.ts"
   },

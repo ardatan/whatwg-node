@@ -11,7 +11,7 @@ import { suites } from './suites.ts';
 const name = process.argv[2] as SuiteName;
 const suite = suites[name];
 if (!suite) {
-  throw new Error('Usage: node report.ts <fetch|server> [results.json] [body.md]');
+  throw new Error('Usage: node report.ts <fetch|server|uws> [results.json] [body.md]');
 }
 const defaultPath = (extension: string) =>
   fileURLToPath(new URL(`./results/${name}.${extension}`, import.meta.url));

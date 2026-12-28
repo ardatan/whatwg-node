@@ -33,6 +33,9 @@ export class Child {
   }
 
   request<T>(message: object): Promise<T> {
+    if (!this.process.connected) {
+      return this.exited;
+    }
     const response = this.receive<T>();
     this.process.send(message);
     return response;

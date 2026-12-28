@@ -1,19 +1,23 @@
 # Benchmark comparison
 
-Compares the built packages of this repository with their alternatives, and fails a pull request
-when they fall behind.
+Compares the built packages of this repository with their alternatives and with the base commit, and
+fails a pull request when they fall behind.
 
-| Suite    | Subject                   | Compared with                                  | Load                                                      |
-| -------- | ------------------------- | ---------------------------------------------- | --------------------------------------------------------- |
-| `fetch`  | `@whatwg-node/node-fetch` | `undici` from npm, Node's `globalThis.fetch`   | `fetch` calls to a `node:http` server                     |
-| `server` | `@whatwg-node/server`     | `srvx` with `FastResponse`, as its docs advise | [`oha`](https://github.com/hatoo/oha), the tool srvx uses |
+| Suite    | Subject                                 | Compared with                                  | Load                                                      |
+| -------- | --------------------------------------- | ---------------------------------------------- | --------------------------------------------------------- |
+| `fetch`  | `@whatwg-node/node-fetch`               | `undici` from npm, Node's `globalThis.fetch`   | `fetch` calls to a `node:http` server                     |
+| `server` | `@whatwg-node/server`                   | `srvx` with `FastResponse`, as its docs advise | [`oha`](https://github.com/hatoo/oha), the tool srvx uses |
+| `uws`    | `@whatwg-node/server` on uWebSockets.js | only the base commit                           | `oha`                                                     |
+
+`uws` has no competitor on purpose. It only shows whether our uWebSockets.js path gets slower.
 
 ## Run
 
 ```bash
 npm run build
 npm run bench:fetch --workspace=@benchmarks/compare
-npm run bench:server --workspace=@benchmarks/compare # needs oha 1.17.0 on PATH or in OHA_BIN
+npm run bench:server --workspace=@benchmarks/compare                           # needs oha 1.17.0 on PATH or in OHA_BIN
+BENCH_BASE_DIR=/path/to/base npm run bench:uws --workspace=@benchmarks/compare # needs oha and a base
 npm run report --workspace=@benchmarks/compare -- fetch
 ```
 
@@ -24,12 +28,14 @@ try something quickly, use `BENCH_ROUNDS`, `BENCH_SLICES`, `BENCH_SLICE_MS`, `BE
 ## How it measures
 
 - A round starts one new process per contender and scenario, and warms it up for a second.
-- The contenders then take turns in 100 ms slices, 30 each per round for `fetch` and 40 for
-  `server`. The pull request and its base always run next to each other, and every second turn is
-  reversed.
+- The contenders then take turns in 100 ms slices: 30 each per round for `fetch`, 40 for `server`
+  and 60 for `uws`. The pull request and its base always run next to each other, and every second
+  turn is reversed.
 - Slices with the same index are divided pairwise. The result is the median of the slices in a
-  round, then the median of the rounds (8 for `fetch`, 9 for `server`).
+  round, then the median of the rounds (8 for `fetch`, 9 for the others).
 - Every scenario checks the response, so a contender cannot win by doing less.
+- A server that crashes, resets connections or sends another status stops the run. No result is
+  written.
 - `fetch` and `server` handlers use the classes of their own library, for example `Response` and
   `ReadableStream` from `@whatwg-node/fetch`, or `FastResponse` from srvx.
 
