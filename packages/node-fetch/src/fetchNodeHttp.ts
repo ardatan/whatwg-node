@@ -12,6 +12,7 @@ import { PonyfillURL } from './URL.js';
 import {
   DEFAULT_ACCEPT_ENCODING,
   endStream,
+  forwardReadable,
   getHeadersObj,
   isNodeReadable,
   pipeThrough,
@@ -296,29 +297,34 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
           }
         }
 
-        outputStream ||= new PassThrough();
-
-        pipeThrough({
-          src: nodeResponse,
-          dest: outputStream,
-          signal,
-          onError: e => {
-            if (!nodeResponse.destroyed) {
-              nodeResponse.destroy(e);
-            }
-            if (!outputStream.destroyed) {
-              outputStream.destroy(e);
-            }
-            reject(e);
-          },
-        });
+        let body: Readable;
+        if (outputStream) {
+          pipeThrough({
+            src: nodeResponse,
+            dest: outputStream,
+            signal,
+            onError: e => {
+              if (!nodeResponse.destroyed) {
+                nodeResponse.destroy(e);
+              }
+              if (!outputStream!.destroyed) {
+                outputStream!.destroy(e);
+              }
+              reject(e);
+            },
+          });
+          body = outputStream;
+        } else {
+          body = forwardReadable(nodeResponse, signal);
+          body.once('error', reject);
+        }
 
         const statusCode = nodeResponse.statusCode || 200;
         let statusText = nodeResponse.statusMessage || STATUS_CODES[statusCode];
         if (statusText == null) {
           statusText = '';
         }
-        const ponyfillResponse = new PonyfillResponse(outputStream || nodeResponse, {
+        const ponyfillResponse = new PonyfillResponse(body, {
           status: statusCode,
           statusText,
           headers: nodeResponse.headers as Record<string, string>,
