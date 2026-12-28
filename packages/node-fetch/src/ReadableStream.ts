@@ -6,48 +6,48 @@ import { fakeRejectPromise, handleMaybePromise } from '@whatwg-node/promise-help
 import { fakePromise } from './utils.js';
 import { PonyfillWritableStream } from './WritableStream.js';
 
-function createController<T>(
-  desiredSize: number,
-  readable: Readable,
-): ReadableStreamDefaultController<T> & { _flush(): void; _closed: boolean } {
-  let chunks: Buffer[] = [];
-  let _closed = false;
-  let flushed = false;
-  return {
-    desiredSize,
-    enqueue(chunk: any) {
-      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-      if (!flushed) {
-        chunks.push(buf);
-      } else {
-        readable.push(buf);
-      }
-    },
-    close() {
-      if (chunks.length > 0) {
-        this._flush();
-      }
-      readable.push(null);
-      _closed = true;
-    },
-    error(error: Error) {
-      if (chunks.length > 0) {
-        this._flush();
-      }
-      readable.destroy(error);
-    },
-    get _closed() {
-      return _closed;
-    },
-    _flush() {
-      flushed = true;
-      if (chunks.length > 0) {
-        const concatenated = chunks.length > 1 ? Buffer.concat(chunks) : chunks[0];
-        readable.push(concatenated);
-        chunks = [];
-      }
-    },
-  };
+class PonyfillReadableStreamController<T> implements ReadableStreamDefaultController<T> {
+  private chunks: Buffer[] = [];
+  private flushed = false;
+  _closed = false;
+
+  constructor(
+    public desiredSize: number,
+    private readable: Readable,
+  ) {}
+
+  enqueue(chunk: any) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    if (!this.flushed) {
+      this.chunks.push(buf);
+    } else {
+      this.readable.push(buf);
+    }
+  }
+
+  close() {
+    if (this.chunks.length > 0) {
+      this._flush();
+    }
+    this.readable.push(null);
+    this._closed = true;
+  }
+
+  error(error: Error) {
+    if (this.chunks.length > 0) {
+      this._flush();
+    }
+    this.readable.destroy(error);
+  }
+
+  _flush() {
+    this.flushed = true;
+    if (this.chunks.length > 0) {
+      const concatenated = this.chunks.length > 1 ? Buffer.concat(this.chunks) : this.chunks[0];
+      this.readable.push(concatenated);
+      this.chunks = [];
+    }
+  }
 }
 
 function isNodeReadable(obj: any): obj is Readable {
@@ -88,7 +88,7 @@ export class PonyfillReadableStream<T> implements ReadableStream<T> {
       let ongoing = false;
       const handleStart = (desiredSize: number) => {
         if (!started) {
-          const controller = createController(desiredSize, this.readable);
+          const controller = new PonyfillReadableStreamController<T>(desiredSize, this.readable);
           started = true;
           return handleMaybePromise(
             () => underlyingSource?.start?.(controller),
@@ -110,7 +110,7 @@ export class PonyfillReadableStream<T> implements ReadableStream<T> {
             if (!shouldContinue) {
               return;
             }
-            const controller = createController(desiredSize, this.readable);
+            const controller = new PonyfillReadableStreamController<T>(desiredSize, this.readable);
             return handleMaybePromise(
               () => underlyingSource?.pull?.(controller),
               () => {
