@@ -68,12 +68,12 @@ export function pipeThrough({
     dest.once('error', onError);
   }
 
-  src.once('error', (e: Error) => {
+  src.once('error', (e: Error & { code?: string }) => {
     // if the readable stream (src) emits an error during pipe, the writable
     // destination (dest) is not closed automatically. that needs to be
     // done manually. the readable stream is closed when error is emitted,
     // so only the writable destination needs to be destroyed
-    dest.destroy(e);
+    dest.destroy(signal?.aborted ? signal.reason || e : createTerminatedError(e));
   });
 
   dest.once('close', () => {
@@ -89,6 +89,13 @@ export function pipeThrough({
   }
 
   src.pipe(dest, { end: true /* already default */ });
+}
+
+/** The same error as the native `fetch` of Node for a body that ends too early. */
+function createTerminatedError(cause: Error & { code?: string }) {
+  const error = new TypeError('terminated', { cause });
+  // The native error has no code, but callers may already check for `ECONNRESET`.
+  return cause.code ? Object.assign(error, { code: cause.code }) : error;
 }
 
 /** Faster than `addAbortSignal(signal, src)` and `finished(src, cleanup)` of `node:stream`. */
@@ -171,7 +178,10 @@ export function forwardReadable(src: Readable, signal: AbortSignal | undefined):
     }
   });
   src.once('end', () => dest.push(null));
-  src.once('error', err => dest.destroy(err));
+  src.once('error', (err: Error & { code?: string }) => {
+    // The same errors as in `pipeThrough`
+    dest.destroy(signal?.aborted ? signal.reason || err : createTerminatedError(err));
+  });
   if (signal) {
     destroyOnAbort(src, signal);
   }
