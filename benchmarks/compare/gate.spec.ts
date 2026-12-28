@@ -24,6 +24,7 @@ const rounds = (...values: number[]) => values.map(rps => [sample(rps), sample(r
 const results = (samples: Record<string, Sample[][]>): BenchResults => ({
   suite: 'fetch',
   node: 'v26.0.0',
+  cpu: 'Test CPU (4 CPUs)',
   rounds: 3,
   samples: { json: samples },
 });
@@ -114,12 +115,33 @@ describe('benchmark gate', () => {
       expect(gate.failures).toHaveLength(1);
     });
 
-    it('asks to remove a pair that is ahead now', () => {
+    it('does not take one run ahead as a reason to remove the pair', () => {
       const data = results({ pr: rounds(1500, 1500, 1500), rival: rounds(1000, 1000, 1000) });
       const gate = evaluate(data, known);
-      expect(gate.recovered).toEqual(['json/rival']);
-      expect(renderMarkdown(data, known, gate)).toContain('remove `json/rival`');
+      expect(gate.failures).toEqual([]);
+      expect(gate.aheadInThisRun).toEqual(['json/rival']);
+      const markdown = renderMarkdown(data, known, gate);
+      expect(markdown).toContain('Ahead in this run: `json/rival`');
+      expect(markdown).toContain('one run is not a reason to remove');
     });
+  });
+
+  it('names the CPU, because results differ between runners', () => {
+    const data = results({ pr: rounds(1500), rival: rounds(1000) });
+    expect(renderMarkdown(data, suite, evaluate(data, suite))).toContain('Test CPU (4 CPUs)');
+  });
+
+  it.each([
+    ['a slice is missing', [[sample(1000), sample(1000)]]],
+    ['a slice has no throughput', [[sample(1000), sample(1000), sample(0)]]],
+    ['a slice is not a number', [[sample(1000), sample(1000), sample(Number.NaN)]]],
+    ['there is an extra round', rounds(1000, 1000)],
+    ['a round is empty', [[]]],
+  ])('fails when %s, although the median would hide it', (_, base) => {
+    const data = results({ pr: rounds(1000), base, rival: rounds(1000) });
+    expect(evaluate(data, suite, '`master`', true).failures).toEqual([
+      'GET JSON: incomplete comparison with `master`',
+    ]);
   });
 
   it('fails on missing results instead of passing them', () => {
@@ -135,7 +157,7 @@ describe('benchmark gate', () => {
     const known = { ...suite, knownBehind: ['json/rival'] };
     expect(evaluate(data, known, '`master`').failures).toEqual([]);
     expect(evaluate(data, known, '`master`', true).failures).toEqual([
-      'GET JSON: incomplete result for `master`',
+      'GET JSON: incomplete comparison with `master`',
     ]);
   });
 

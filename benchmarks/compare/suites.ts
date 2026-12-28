@@ -16,7 +16,8 @@ export const suites: Record<SuiteName, SuiteDefinition> = {
       undici: `undici ${devDependencies['undici']}`,
       native: 'Node `globalThis.fetch`',
     },
-    knownBehind: ['get-large-streamed/undici'],
+    // GET small JSON was ahead on one GitHub runner and behind on another.
+    knownBehind: ['get-json/undici', 'get-json/native', 'get-large-streamed/undici'],
   },
   server: {
     title: '`@whatwg-node/server` vs srvx',

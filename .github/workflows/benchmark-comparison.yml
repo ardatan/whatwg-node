@@ -126,7 +126,7 @@ jobs:
         with:
           name: benchmark-comparison-uws
           path: results/uws
-      - name: Report a suite that did not finish
+      - name: Report a suite without a report
         env:
           RUN_URL:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -134,7 +134,7 @@ jobs:
           for suite in fetch server uws; do
             if [ ! -s "results/$suite/$suite.md" ]; then
               mkdir -p "results/$suite"
-              printf '### 📊 %s\n\n**❌ The benchmark did not finish.** See the [workflow run](%s).\n' \
+              printf '### 📊 %s\n\n**❌ No report was received.** The benchmark did not finish, or its report could not be downloaded. See the [workflow run](%s).\n' \
                 "$suite" "$RUN_URL" > "results/$suite/$suite.md"
             fi
           done

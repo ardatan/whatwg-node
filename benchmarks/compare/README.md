@@ -48,25 +48,30 @@ than 5% slower than
 2. its base commit, built and measured in the same run. Without this, `fetch` could lose most of its
    lead before the first rule notices.
 
-`knownBehind` in `suites.ts` lists the pairs where `master` was already slower when the gate was
-added: all four `srvx` scenarios, and `undici` for the streamed 1 MB response. They are shown as
-behind and only the second rule can fail them. Remove a pair once it is ahead. The report says when
-that is the case.
+`knownBehind` in `suites.ts` lists the pairs where `master` was already slower on a GitHub runner:
+all four `srvx` scenarios, `undici` for the streamed 1 MB response, and both competitors for GET
+small JSON. They are shown as behind and only the second rule can fail them.
+
+Results against a competitor differ between runners. GET small JSON was 14% faster than `undici` in
+one run and 22% slower in another, while the base comparison stayed within 3% in both. The CPU is
+the likely cause but this is not confirmed, so the report names it. Remove a pair from the list only
+after it has stayed ahead on different runners, not after one good run.
 
 ## Noise margin
 
 The margin is 5%. To see how far two equal builds can differ, compare a commit with itself: the
 `base` rows of a pull request that does not touch `packages` show exactly that.
 
-| Where                                   | Comparisons | Root mean square | Largest |
-| --------------------------------------- | ----------: | ---------------: | ------: |
-| 4 vCPU VM, 3 `server` and 1 `fetch` run |          17 |             1.2% |    2.1% |
-| GitHub runner, 1 run of each            |           9 |             3.0% |    7.6% |
+| Where                                   | Slices per round   | Comparisons | Root mean square | Largest |
+| --------------------------------------- | ------------------ | ----------: | ---------------: | ------: |
+| 4 vCPU VM, 3 `server` and 1 `fetch` run | 10 of 200 ms       |          17 |             1.2% |    2.1% |
+| GitHub runner, `fetch` and `server`     | 10 of 200 ms       |           9 |             3.0% |    7.6% |
+| GitHub runner, all suites               | 30 to 60 of 100 ms |          12 |             1.1% |    2.7% |
 
-Both rows used ten 200 ms slices per round. The runner result was too noisy for a 5% margin. Nearly
-all of its noise came from differences between slices and little from differences between processes,
-because the CPU changes speed within a few hundred milliseconds. That is why a round now has three
-to four times as many slices of half the length. The margin itself did not change.
+The first runner result was too noisy for a 5% margin. Nearly all of its noise came from differences
+between slices and little from differences between processes, most likely because the CPU changes
+speed within a few hundred milliseconds. That is why a round now has more and shorter slices. The
+last row is a single run.
 
 If the gate fails on equal builds, look at the raw samples in the workflow artifact and reduce the
 noise. Do not rerun until it passes.

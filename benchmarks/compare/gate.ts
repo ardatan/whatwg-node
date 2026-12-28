@@ -24,6 +24,8 @@ export type SuiteName = 'fetch' | 'server' | 'uws';
 export interface BenchResults {
   suite: SuiteName;
   node: string;
+  /** Model and number of CPUs. Shown because ratios against a competitor differ between runners. */
+  cpu: string;
   rounds: number;
   /** Scenario id, then contender id, then round, then slice. */
   samples: Record<string, Record<string, Sample[][]>>;
@@ -39,9 +41,9 @@ export interface SuiteDefinition {
   /** Contender id to row label. Empty when the suite only compares with the base. */
   competitors: Record<string, string>;
   /**
-   * `scenario/competitor` pairs where master was already slower when the pair was
-   * added. They are reported as behind, but only rule 2 can fail them. Remove a
-   * pair once the PR is ahead, so that rule 1 protects the lead from then on.
+   * `scenario/competitor` pairs where master was already slower on a GitHub runner when
+   * the pair was added. They are reported as behind, but only rule 2 can fail them.
+   * Remove a pair once it stays ahead on different runners, so that rule 1 protects it.
    */
   knownBehind: readonly string[];
 }
@@ -61,8 +63,8 @@ export interface Comparison {
 export interface GateResult {
   comparisons: Comparison[];
   failures: string[];
-  /** Pairs in `knownBehind` where the PR is now ahead by more than the margin. */
-  recovered: string[];
+  /** Pairs in `knownBehind` where the PR was ahead by more than the margin in this run. */
+  aheadInThisRun: string[];
 }
 
 export const BASE = 'base';
@@ -89,8 +91,28 @@ export function mergeSlices(slices: Sample[]): Sample {
  * Slices with the same index ran next to each other. Dividing them pairwise cancels
  * CPU speed changes that are longer than a slice.
  */
-function pairedRatio(own: Sample[], other: Sample[] | undefined): number {
-  return median(own.map((slice, i) => slice.rps / (other?.[i]?.rps ?? Number.NaN)));
+function pairedRatio(own: Sample[], other: Sample[]): number {
+  return median(own.map((slice, i) => slice.rps / other[i]!.rps));
+}
+
+/**
+ * Whether every slice of every round has a usable partner. This has to be checked before
+ * a median is taken, because a median can hide the slices that are missing.
+ */
+function isComplete(own: Sample[][], other: Sample[][] | undefined): other is Sample[][] {
+  const usable = ({ rps }: Sample) => Number.isFinite(rps) && rps > 0;
+  return (
+    own.length === other?.length &&
+    own.every((slices, round) => {
+      const others = other[round]!;
+      return (
+        slices.length > 0 &&
+        slices.length === others.length &&
+        slices.every(usable) &&
+        others.every(usable)
+      );
+    })
+  );
 }
 
 const percent = (ratio: number) => `${ratio >= 1 ? '+' : ''}${((ratio - 1) * 100).toFixed(1)}%`;
@@ -104,7 +126,7 @@ export function evaluate(
 ): GateResult {
   const comparisons: Comparison[] = [];
   const failures: string[] = [];
-  const recovered: string[] = [];
+  const aheadInThisRun: string[] = [];
 
   for (const [scenario, { name }] of Object.entries(suite.scenarios)) {
     const byContender = results.samples[scenario];
@@ -122,12 +144,13 @@ export function evaluate(
     }
     for (const against of others) {
       const other = byContender![against];
-      const ratios = own.map((slices, round) => pairedRatio(slices, other?.[round]));
-      // A missing or broken sample must fail the gate. NaN would pass `<`.
-      if (!ratios.every(ratio => Number.isFinite(ratio) && ratio > 0)) {
-        failures.push(`${name}: incomplete result for ${suite.competitors[against] ?? baseLabel}`);
+      if (!isComplete(own, other)) {
+        failures.push(
+          `${name}: incomplete comparison with ${suite.competitors[against] ?? baseLabel}`,
+        );
         continue;
       }
+      const ratios = own.map((slices, round) => pairedRatio(slices, other[round]!));
       const ratio = median(ratios);
       const slower = ratio < 1 - NOISE_MARGIN;
       const pair = `${scenario}/${against}`;
@@ -145,7 +168,7 @@ export function evaluate(
         failures.push(`${name}: ${percent(ratio)} throughput vs ${suite.competitors[against]}`);
       }
       if (known && ratio > 1 + NOISE_MARGIN) {
-        recovered.push(pair);
+        aheadInThisRun.push(pair);
       }
       comparisons.push({
         scenario,
@@ -157,7 +180,7 @@ export function evaluate(
       });
     }
   }
-  return { comparisons, failures, recovered };
+  return { comparisons, failures, aheadInThisRun };
 }
 
 const STATUS_CELL: Record<Status, string> = {
@@ -239,7 +262,7 @@ export function renderMarkdown(
 
   lines.push(
     '',
-    `_"This PR vs it" is the median over ${results.rounds} rounds of the throughput ratio within a round. Above 0% means this PR is faster. Node ${results.node}, same runner, rotated order._`,
+    `_"This PR vs it" is the median over ${results.rounds} rounds of the throughput ratio within a round. Above 0% means this PR is faster. Node ${results.node} on ${results.cpu}, rotated order._`,
     '',
     `_Gate: fail when this PR is more than ${margin} slower than ${[
       ...(hasBase ? [baseLabel] : []),
@@ -255,13 +278,13 @@ export function renderMarkdown(
   if (knownBehind) {
     lines.push(
       '',
-      `_⚠️ behind (known): \`master\` was already slower here when this gate was added. These rows do not fail against the competitor, but they do fail when this PR is more than ${margin} slower than its base._`,
+      `_⚠️ behind (known): \`master\` was already slower here on a GitHub runner when the pair was listed. These rows do not fail against the competitor, but they do fail when this PR is more than ${margin} slower than its base._`,
     );
   }
-  if (gate.recovered.length) {
+  if (gate.aheadInThisRun.length) {
     lines.push(
       '',
-      `_Now ahead: remove ${gate.recovered.map(pair => `\`${pair}\``).join(', ')} from \`knownBehind\` so that the gate protects the lead._`,
+      `_Ahead in this run: ${gate.aheadInThisRun.map(pair => `\`${pair}\``).join(', ')}. Results against a competitor differ between runners, so one run is not a reason to remove a pair from \`knownBehind\`. Remove it after it has stayed ahead on different runners._`,
     );
   }
   return `${lines.join('\n')}\n`;
