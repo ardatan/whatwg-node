@@ -1,0 +1,254 @@
+/**
+ * Pure benchmark gate. Two rules, both on ratios of samples taken on the same
+ * machine in the same round, never on absolute numbers:
+ *
+ * 1. The PR must not be slower than a competitor (undici and native fetch, or srvx).
+ * 2. The PR must not be slower than its base commit. Rule 1 alone would let a large
+ *    lead shrink to nothing before anything fails.
+ *
+ * "Slower" means that the median ratio is below `1 - margin`.
+ */
+
+export interface Sample {
+  /** Completed requests per second. */
+  rps: number;
+  /** Latency percentiles in milliseconds. */
+  p50: number;
+  p99: number;
+  /** CPU cores used by the measured process. */
+  cpu: number;
+}
+
+export type SuiteName = 'fetch' | 'server';
+
+export interface BenchResults {
+  suite: SuiteName;
+  node: string;
+  rounds: number;
+  /** Scenario id, then contender id, then round, then slice. */
+  samples: Record<string, Record<string, Sample[][]>>;
+}
+
+export interface SuiteDefinition {
+  title: string;
+  /** Row label of the PR's own build. */
+  subject: string;
+  scenarios: Record<string, { name: string }>;
+  /** Contender id to row label. */
+  competitors: Record<string, string>;
+  /**
+   * `scenario/competitor` pairs where master was already slower when the pair was
+   * added. They are reported as behind, but only rule 2 can fail them. Remove a
+   * pair once the PR is ahead, so that rule 1 protects the lead from then on.
+   */
+  knownBehind: readonly string[];
+}
+
+export type Status = 'pass' | 'behind' | 'known-behind' | 'regression';
+
+export interface Comparison {
+  scenario: string;
+  against: string;
+  /** Median over the rounds of PR throughput divided by the other's throughput. */
+  ratio: number;
+  min: number;
+  max: number;
+  status: Status;
+}
+
+export interface GateResult {
+  comparisons: Comparison[];
+  failures: string[];
+  /** Pairs in `knownBehind` where the PR is now ahead by more than the margin. */
+  recovered: string[];
+}
+
+export const BASE = 'base';
+export const SUBJECT = 'pr';
+
+/** See "Noise margin" in README.md for the measurements behind this value. */
+export const NOISE_MARGIN = 0.05;
+
+export function median(values: number[]): number {
+  if (!values.length) {
+    return Number.NaN;
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+export function mergeSlices(slices: Sample[]): Sample {
+  const of = (key: keyof Sample) => median(slices.map(slice => slice[key]));
+  return { rps: of('rps'), p50: of('p50'), p99: of('p99'), cpu: of('cpu') };
+}
+
+/**
+ * Slices with the same index ran next to each other. Dividing them pairwise cancels
+ * CPU speed changes that are longer than a slice.
+ */
+function pairedRatio(own: Sample[], other: Sample[] | undefined): number {
+  return median(own.map((slice, i) => slice.rps / (other?.[i]?.rps ?? Number.NaN)));
+}
+
+const percent = (ratio: number) => `${ratio >= 1 ? '+' : ''}${((ratio - 1) * 100).toFixed(1)}%`;
+
+export function evaluate(
+  results: BenchResults,
+  suite: SuiteDefinition,
+  baseLabel = 'base',
+): GateResult {
+  const comparisons: Comparison[] = [];
+  const failures: string[] = [];
+  const recovered: string[] = [];
+
+  for (const [scenario, { name }] of Object.entries(suite.scenarios)) {
+    const byContender = results.samples[scenario];
+    const own = byContender?.[SUBJECT];
+    if (!own?.length) {
+      failures.push(`${name}: no result for this PR`);
+      continue;
+    }
+    const others = [
+      ...(results.samples[scenario]![BASE] ? [BASE] : []),
+      ...Object.keys(suite.competitors),
+    ];
+    for (const against of others) {
+      const other = byContender![against];
+      const ratios = own.map((slices, round) => pairedRatio(slices, other?.[round]));
+      // A missing or broken sample must fail the gate. NaN would pass `<`.
+      if (!ratios.every(ratio => Number.isFinite(ratio) && ratio > 0)) {
+        failures.push(`${name}: incomplete result for ${suite.competitors[against] ?? baseLabel}`);
+        continue;
+      }
+      const ratio = median(ratios);
+      const slower = ratio < 1 - NOISE_MARGIN;
+      const pair = `${scenario}/${against}`;
+      const known = suite.knownBehind.includes(pair);
+      let status: Status = 'pass';
+      if (against === BASE) {
+        if (slower) {
+          status = 'regression';
+          failures.push(`${name}: ${percent(ratio)} throughput vs ${baseLabel}`);
+        }
+      } else if (known && ratio < 1) {
+        status = 'known-behind';
+      } else if (slower) {
+        status = 'behind';
+        failures.push(`${name}: ${percent(ratio)} throughput vs ${suite.competitors[against]}`);
+      }
+      if (known && ratio > 1 + NOISE_MARGIN) {
+        recovered.push(pair);
+      }
+      comparisons.push({
+        scenario,
+        against,
+        ratio,
+        min: Math.min(...ratios),
+        max: Math.max(...ratios),
+        status,
+      });
+    }
+  }
+  return { comparisons, failures, recovered };
+}
+
+const STATUS_CELL: Record<Status, string> = {
+  pass: '✅',
+  behind: '❌ behind',
+  regression: '❌ regression',
+  'known-behind': '⚠️ behind (known)',
+};
+
+const formatCount = (value: number) => Math.round(value).toLocaleString('en-US');
+const formatMs = (value: number) => `${value.toFixed(2)} ms`;
+
+export function renderMarkdown(
+  results: BenchResults,
+  suite: SuiteDefinition,
+  gate: GateResult,
+  baseLabel = 'base',
+): string {
+  const against = (scenario: string, id: string) =>
+    gate.comparisons.find(c => c.scenario === scenario && c.against === id);
+  const hasBase = gate.comparisons.some(c => c.against === BASE);
+  const margin = `${Math.round(NOISE_MARGIN * 100)}%`;
+
+  const lines = [`### 📊 ${suite.title}`, ''];
+  if (gate.failures.length) {
+    lines.push('**❌ Gate failed**', '', ...gate.failures.map(failure => `- ${failure}`));
+  } else {
+    lines.push('**✅ Gate passed**');
+  }
+  const knownBehind = gate.comparisons.filter(c => c.status === 'known-behind').length;
+  if (knownBehind) {
+    lines.push('', `**⚠️ Still slower than a competitor in ${knownBehind} known comparisons**`);
+  }
+  lines.push('');
+
+  for (const [id, label] of Object.entries(suite.competitors)) {
+    const pairs = gate.comparisons.filter(c => c.against === id);
+    const ahead = pairs.filter(c => c.ratio >= 1).length;
+    lines.push(`- vs ${label}: faster in **${ahead} of ${pairs.length}** scenarios`);
+  }
+
+  lines.push(
+    '',
+    '| Scenario | Implementation | Req/s | p50 | p99 | This PR vs it | Range over rounds | Gate |',
+    '|---|---|---:|---:|---:|---:|---:|---|',
+  );
+  for (const [scenario, { name }] of Object.entries(suite.scenarios)) {
+    const rows: [string, string][] = [
+      [SUBJECT, `**${suite.subject}**`],
+      ...(hasBase ? [[BASE, baseLabel] as [string, string]] : []),
+      ...Object.entries(suite.competitors),
+    ];
+    rows.forEach(([id, label], index) => {
+      const rounds = results.samples[scenario]?.[id]?.map(mergeSlices) ?? [];
+      const cell = (key: keyof Sample, format: (value: number) => string) =>
+        rounds.length ? format(median(rounds.map(sample => sample[key]))) : 'n/a';
+      const comparison = against(scenario, id);
+      lines.push(
+        `| ${[
+          index === 0 ? name : '',
+          label,
+          cell('rps', formatCount),
+          cell('p50', formatMs),
+          cell('p99', formatMs),
+          comparison ? `**${percent(comparison.ratio)}**` : '',
+          comparison ? `${percent(comparison.min)} to ${percent(comparison.max)}` : '',
+          comparison ? STATUS_CELL[comparison.status] : '',
+        ].join(' | ')} |`,
+      );
+    });
+  }
+
+  lines.push(
+    '',
+    `_"This PR vs it" is the median over ${results.rounds} rounds of the throughput ratio within a round. Above 0% means this PR is faster. Node ${results.node}, same runner, rotated order._`,
+    '',
+    `_Gate: fail when this PR is more than ${margin} slower than ${[
+      ...(hasBase ? [baseLabel] : []),
+      ...Object.values(suite.competitors),
+    ].join(' or ')}. ${margin} is the noise margin, see \`benchmarks/compare/README.md\`._`,
+  );
+  if (!hasBase) {
+    lines.push(
+      '',
+      '_No base build was measured, so a regression that still beats the others is not detected._',
+    );
+  }
+  if (knownBehind) {
+    lines.push(
+      '',
+      `_⚠️ behind (known): \`master\` was already slower here when this gate was added. These rows do not fail against the competitor, but they do fail when this PR is more than ${margin} slower than its base._`,
+    );
+  }
+  if (gate.recovered.length) {
+    lines.push(
+      '',
+      `_Now ahead: remove ${gate.recovered.map(pair => `\`${pair}\``).join(', ')} from \`knownBehind\` so that the gate protects the lead._`,
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
