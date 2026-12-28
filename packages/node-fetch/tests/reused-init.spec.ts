@@ -59,6 +59,19 @@ describe('headers used for several calls', () => {
     expect(init).toEqual({ status: 201 });
   });
 
+  it('reads the members of a native Response as the init of Response.json', () => {
+    const init = new Response(null, {
+      status: 404,
+      statusText: 'Missing',
+      headers: { 'x-test': '1' },
+    });
+    const response = PonyfillResponse.json({}, init as ResponseInit as { status: number });
+    expect(response.status).toBe(404);
+    expect(response.statusText).toBe('Missing');
+    expect(response.headers.get('x-test')).toBe('1');
+    expect([...init.headers]).toEqual([['x-test', '1']]);
+  });
+
   it('respects a content-type in another case in Response.json', () => {
     const response = PonyfillResponse.json({}, { headers: { 'Content-Type': 'application/x' } });
     expect([...response.headers]).toEqual([
@@ -75,6 +88,24 @@ skipIf(!!globalThis.Deno || !!globalThis.Bun)('headers used for several fetch ca
     server?.closeAllConnections();
     await new Promise<void>(resolve => (server ? server.close(() => resolve()) : resolve()));
     server = undefined;
+  });
+
+  it('sends the raw headers of a custom serializer as they are', async () => {
+    let rawHeaders: string[] = [];
+    server = createServer((req, res) => {
+      rawHeaders = req.rawHeaders;
+      res.end('ok');
+    });
+    await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    const serialized = ['Host', 'localhost', 'X-Test', '1', 'X-Test', '2'];
+
+    const response = await fetchPonyfill(url, { headersSerializer: () => serialized });
+    expect(await response.text()).toBe('ok');
+
+    expect(rawHeaders.slice(0, 6)).toEqual(serialized);
+    expect(rawHeaders).not.toContain('0');
+    expect(serialized).toEqual(['Host', 'localhost', 'X-Test', '1', 'X-Test', '2']);
   });
 
   for (const [name, createHeaders] of Object.entries(headersFactories)) {

@@ -81,7 +81,17 @@ export class PonyfillResponse<TJSON = any> extends PonyfillBody<TJSON> implement
     if (headers.get('content-length') == null) {
       headers.set('content-length', Buffer.byteLength(bodyInit).toString());
     }
-    return new PonyfillResponse<T>(bodyInit, { ...init, headers });
+    // Read each member, because a spread leaves out the getters of an init like a native `Response`
+    return new PonyfillResponse<T>(bodyInit, {
+      status: init?.status,
+      statusText: init?.statusText,
+      url: init?.url,
+      redirected: init?.redirected,
+      type: init?.type,
+      formDataLimits: init?.formDataLimits,
+      signal: init?.signal,
+      headers,
+    } as ResponsePonyfilInit);
   }
 
   [Symbol.toStringTag] = 'Response';

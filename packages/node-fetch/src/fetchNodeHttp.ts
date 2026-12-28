@@ -180,11 +180,20 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
 
       const headersSerializer: typeof getHeadersObj =
         (fetchRequest.headersSerializer as any) || getHeadersObj;
-      // Copied, because the defaults below must not end up in the headers the caller passed
-      const nodeHeaders = { ...headersSerializer(fetchRequest.headers) };
-      nodeHeaders['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
-      if (nodeHeaders['user-agent'] == null && nodeHeaders['User-Agent'] == null) {
-        nodeHeaders['user-agent'] = 'node';
+      const serializedHeaders: Record<string, string> | string[] = headersSerializer(
+        fetchRequest.headers,
+      );
+      let nodeHeaders: Record<string, string> | string[];
+      if (Array.isArray(serializedHeaders)) {
+        // Raw headers of a custom serializer, Node sends them as they are
+        nodeHeaders = serializedHeaders;
+      } else {
+        // Copied, because the defaults must not end up in the headers the caller passed
+        nodeHeaders = { ...serializedHeaders };
+        nodeHeaders['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
+        if (nodeHeaders['user-agent'] == null && nodeHeaders['User-Agent'] == null) {
+          nodeHeaders['user-agent'] = 'node';
+        }
       }
 
       let signal: AbortSignal | undefined;

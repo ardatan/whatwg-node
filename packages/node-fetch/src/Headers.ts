@@ -22,6 +22,9 @@ export class PonyfillHeaders implements Headers {
       this._setCookies = headersInit._setCookies && [...headersInit._setCookies];
       // Both instances share the record now, so the next write on either of them copies it
       headersInit.ownsHeadersInit = false;
+    } else if (!Array.isArray(headersInit) && isHeadersLike(headersInit)) {
+      // Read it now, because the caller can still change it
+      this.getMap();
     }
   }
 
@@ -180,7 +183,7 @@ export class PonyfillHeaders implements Headers {
   has(name: string): boolean {
     const key = name.toLowerCase();
     if (key === 'set-cookie') {
-      return !!this._setCookies?.length;
+      return this.getSetCookie().length > 0;
     }
     return this._get(name) !== null;
   }
@@ -196,11 +199,17 @@ export class PonyfillHeaders implements Headers {
     // A sequence can repeat a name, so it goes through the map
     if (!this._map && this.headersInit != null && !Array.isArray(this.headersInit)) {
       // `headersInit` belongs to the caller, who can use it again for another request or response.
-      // A `Headers` instance goes through the map, a record is copied once before the first write.
+      // A `Headers` instance is read into the map, a record is copied once before the first write.
       if (!isHeadersLike(this.headersInit)) {
         if (!this.ownsHeadersInit) {
           this.headersInit = { ...this.headersInit };
           this.ownsHeadersInit = true;
+        }
+        // The record can have the same name in another case
+        for (const existingKey of Object.keys(this.headersInit)) {
+          if (existingKey !== key && existingKey.toLowerCase() === key) {
+            delete this.headersInit[existingKey];
+          }
         }
         this.headersInit[key] = value;
         return;
