@@ -1,6 +1,11 @@
 import { STATUS_CODES } from 'node:http';
 import { BodyPonyfillInit, PonyfillBody, PonyfillBodyOptions } from './Body.js';
-import { isHeadersLike, PonyfillHeaders, PonyfillHeadersInit } from './Headers.js';
+import {
+  copyHeadersRecord,
+  isHeadersLike,
+  PonyfillHeaders,
+  PonyfillHeadersInit,
+} from './Headers.js';
 
 export type ResponsePonyfilInit = PonyfillBodyOptions &
   Omit<ResponseInit, 'headers'> & {
@@ -33,7 +38,7 @@ function withJsonHeaders(
     }
     return headers;
   }
-  const record = { ...headersInit };
+  const record = copyHeadersRecord(headersInit);
   let hasContentType = record['content-type'] != null;
   let hasContentLength = record['content-length'] != null;
   if (!hasContentType || !hasContentLength) {

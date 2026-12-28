@@ -7,6 +7,14 @@ export function isHeadersLike(headers: any): headers is Headers {
   return headers?.get && headers?.forEach;
 }
 
+/** A copy of a record that keeps a null prototype, so names like `__proto__` stay own properties. */
+export function copyHeadersRecord(record: Record<string, string>): Record<string, string> {
+  if (Object.getPrototypeOf(record) === null) {
+    return Object.assign(Object.create(null), record);
+  }
+  return { ...record };
+}
+
 export class PonyfillHeaders implements Headers {
   private _map: Map<string, string> | undefined;
   private objectNormalizedKeysOfHeadersInit: string[] = [];
@@ -216,7 +224,7 @@ export class PonyfillHeaders implements Headers {
       // A `Headers` instance is read into the map, a record is copied once before the first write.
       if (!isHeadersLike(this.headersInit)) {
         if (!this.ownsHeadersInit) {
-          this.headersInit = { ...this.headersInit };
+          this.headersInit = copyHeadersRecord(this.headersInit);
           this.ownsHeadersInit = true;
         }
         // The record can have the same name in another case

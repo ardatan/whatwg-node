@@ -72,6 +72,14 @@ describe('headers used for several calls', () => {
     expect([...init.headers]).toEqual([['x-test', '1']]);
   });
 
+  it('keeps the null prototype of a record in Response.json', () => {
+    const headers: Record<string, string> = Object.create(null);
+    const response = PonyfillResponse.json({}, { headers });
+    response.headers.set('__proto__', 'value');
+    expect(response.headers.get('__proto__')).toBe('value');
+    expect(Object.keys(headers)).toEqual([]);
+  });
+
   it('respects a content-type in another case in Response.json', () => {
     const response = PonyfillResponse.json({}, { headers: { 'Content-Type': 'application/x' } });
     expect([...response.headers]).toEqual([

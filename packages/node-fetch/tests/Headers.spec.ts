@@ -104,6 +104,19 @@ describe('Headers', () => {
     ]);
     expect(init).toEqual({ 'X-Header': 'old', 'x-HEADER': 'older', 'X-Other': 'kept' });
   });
+  it('keeps the null prototype of a copied record', () => {
+    const init: Record<string, string> = Object.create(null);
+    const headers = new PonyfillHeaders(init);
+    headers.set('__proto__', 'value');
+    expect(headers.get('__proto__')).toBe('value');
+    expect(headers.has('constructor')).toBe(false);
+    expect([...headers]).toEqual([['__proto__', 'value']]);
+    const copy = new PonyfillHeaders(headers);
+    copy.set('x-other', 'foo');
+    expect(copy.get('__proto__')).toBe('value');
+    expect(copy.has('constructor')).toBe(false);
+    expect(Object.keys(init)).toEqual([]);
+  });
   describe('has(set-cookie) before anything else is read', () => {
     const inits: Record<string, () => HeadersInit> = {
       record: () => ({ 'Set-Cookie': 'a=1' }),
