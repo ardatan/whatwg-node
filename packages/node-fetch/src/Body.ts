@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { addAbortSignal, Readable } from 'node:stream';
 import { Busboy, BusboyFileStream } from '@fastify/busboy';
-import { fakeRejectPromise, handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
+import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
 import { hasArrayBufferMethod, hasBufferMethod, hasBytesMethod, PonyfillBlob } from './Blob.js';
 import { PonyfillFile } from './File.js';
 import { getStreamFromFormData, PonyfillFormData, unescapeFormDataName } from './FormData.js';
@@ -46,10 +46,6 @@ export interface FormDataLimits {
 export interface PonyfillBodyOptions {
   formDataLimits?: FormDataLimits;
   signal?: AbortSignal | undefined;
-}
-
-function isPonyfillResponseInstance(body: PonyfillBody): boolean {
-  return (body as Body & { [Symbol.toStringTag]?: string })[Symbol.toStringTag] === 'Response';
 }
 
 export class PonyfillBody<TJSON = any> implements Body {
@@ -193,11 +189,6 @@ export class PonyfillBody<TJSON = any> implements Body {
       return fakePromise(this._chunks);
     }
     if (_body.readable.destroyed) {
-      const errored = _body.readable.errored;
-      // WPT: Request body methods may still run after abort; only Response bodies reject.
-      if (errored && isPonyfillResponseInstance(this)) {
-        return fakeRejectPromise(errored);
-      }
       return fakePromise((this._chunks = []));
     }
     const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -216,9 +207,7 @@ export class PonyfillBody<TJSON = any> implements Body {
     if (this._chunks) {
       return fakePromise(this._chunks);
     }
-    this._chunks ||= this._doCollectChunksFromReadableJob() as MaybePromise<
-      Uint8Array<ArrayBuffer>[]
-    >;
+    this._chunks ||= this._doCollectChunksFromReadableJob();
     return this._chunks;
   }
 
@@ -250,7 +239,7 @@ export class PonyfillBody<TJSON = any> implements Body {
       handleMaybePromise(
         () => this._collectChunksFromReadable(),
         chunks => {
-          this._blob = new PonyfillBlob(chunks ?? [], {
+          this._blob = new PonyfillBlob(chunks, {
             type: this.contentType || '',
             size: this.contentLength,
           });
@@ -387,14 +376,6 @@ export class PonyfillBody<TJSON = any> implements Body {
   }
 
   buffer(): Promise<Buffer<ArrayBuffer>> {
-    // WPT fetch/api/abort/request.any.js: Request#text() after abort must still succeed.
-    if (isPonyfillResponseInstance(this) && this._signal?.aborted) {
-      const reason = this._signal.reason;
-      if (reason instanceof Error && reason.name === 'AbortError') {
-        return fakeRejectPromise(reason);
-      }
-      return fakeRejectPromise(new DOMException('The operation was aborted', 'AbortError'));
-    }
     if (this._buffer) {
       return fakePromise(this._buffer);
     }
@@ -433,12 +414,11 @@ export class PonyfillBody<TJSON = any> implements Body {
       handleMaybePromise(
         () => this._collectChunksFromReadable(),
         chunks => {
-          const parts = chunks ?? [];
-          if (parts.length === 1) {
-            this._buffer = parts[0] as Buffer<ArrayBuffer>;
+          if (chunks.length === 1) {
+            this._buffer = chunks[0] as Buffer<ArrayBuffer>;
             return this._buffer;
           }
-          this._buffer = Buffer.concat(parts);
+          this._buffer = Buffer.concat(chunks);
           return this._buffer;
         },
       ),

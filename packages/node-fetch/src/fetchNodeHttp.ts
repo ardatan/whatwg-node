@@ -3,11 +3,12 @@ import { request as httpsRequest } from 'node:https';
 import { PassThrough, Readable } from 'node:stream';
 import zlib from 'node:zlib';
 import { handleMaybePromise } from '@whatwg-node/promise-helpers';
+import type { BodyPonyfillInit } from './Body.js';
 import { getHttpsCheckServerIdentity } from './checkServerIdentity.js';
-import { resolveNodeHttpAgent } from './httpEnvProxy.js';
-import { followHttpRedirect } from './httpRedirect.js';
-import { PonyfillRequest } from './Request.js';
+import { PonyfillHeaders } from './Headers.js';
+import { PonyfillRequest, RequestPonyfillInit } from './Request.js';
 import { PonyfillResponse } from './Response.js';
+import { PonyfillURL } from './URL.js';
 import {
   DEFAULT_ACCEPT_ENCODING,
   endStream,
@@ -18,6 +19,135 @@ import {
   safeWrite,
   shouldRedirect,
 } from './utils.js';
+
+// https://fetch.spec.whatwg.org/#http-redirect-fetch step 7
+export const MAX_REDIRECTS = 20;
+export const redirectCounts = new WeakMap<PonyfillRequest, number>();
+
+// https://fetch.spec.whatwg.org/#cors-non-wildcard-request-header-name
+// Cookie, Cookie2, and Host are forbidden request headers. Undici removes them
+// on a cross-origin redirect because this client has no cookie jar and would
+// otherwise forward caller-supplied credentials.
+const CROSS_ORIGIN_REMOVED_HEADERS = [
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'cookie2',
+  'host',
+] as const;
+
+// https://fetch.spec.whatwg.org/#request-body-header-name
+// Content-Length is included for the same reason as undici: this Headers
+// implementation does not treat it as forbidden.
+const REQUEST_BODY_HEADERS = [
+  'content-encoding',
+  'content-language',
+  'content-location',
+  'content-type',
+  'content-length',
+] as const;
+
+function shouldRewriteRedirectMethod(statusCode: number | undefined, method: string): boolean {
+  return (
+    ((statusCode === 301 || statusCode === 302) && method === 'POST') ||
+    (statusCode === 303 && method !== 'GET' && method !== 'HEAD')
+  );
+}
+
+function headersForRedirect(source: Headers, omit: ReadonlySet<string>): PonyfillHeaders {
+  // Rebuild instead of deleting on a copy. Header names from a plain object
+  // stay in their original case until the map is materialized, so
+  // `delete('authorization')` would miss `Authorization`.
+  const headers = new PonyfillHeaders();
+  source.forEach((value, key) => {
+    if (!omit.has(key.toLowerCase())) {
+      headers.append(key, value);
+    }
+  });
+  return headers;
+}
+
+const REPLAYABLE_BODY_TYPES = new Set(['String', 'Blob', 'FormData']);
+
+function replayableRedirectBody(fetchRequest: PonyfillRequest): {
+  body: BodyPonyfillInit | null;
+  dropContentType: boolean;
+} {
+  const bodyInit = fetchRequest['bodyInit'] as BodyPonyfillInit | null | undefined;
+  const bodyType = fetchRequest['bodyType'] as string | undefined;
+  const buffer = fetchRequest['_buffer'] as Buffer | undefined;
+  if (bodyInit == null && buffer == null) {
+    return { body: null, dropContentType: false };
+  }
+  // A buffer, string, blob, or FormData can be sent again. A stream's source
+  // is null after the first hop, which the Fetch standard treats as a network error.
+  if (buffer != null) {
+    return { body: buffer as BodyPonyfillInit, dropContentType: false };
+  }
+  if (bodyType != null && REPLAYABLE_BODY_TYPES.has(bodyType)) {
+    return { body: bodyInit ?? null, dropContentType: bodyType === 'FormData' };
+  }
+  throw new TypeError('Request body cannot be replayed across redirects');
+}
+
+export function createRedirectRequest<TRequestJSON>(
+  fetchRequest: PonyfillRequest<TRequestJSON>,
+  redirectedUrl: URL,
+  statusCode: number | undefined,
+): PonyfillRequest<TRequestJSON> {
+  const crossOrigin = redirectedUrl.origin !== fetchRequest.parsedUrl.origin;
+  // Node turns URL username/password into an Authorization header. A cors
+  // request must not carry those credentials to another origin.
+  if (
+    crossOrigin &&
+    fetchRequest.mode === 'cors' &&
+    (redirectedUrl.username !== '' || redirectedUrl.password !== '')
+  ) {
+    throw new TypeError('URL cannot contain credentials for request mode "cors"');
+  }
+  const rewriteMethod = shouldRewriteRedirectMethod(statusCode, fetchRequest.method);
+  const replayed = rewriteMethod
+    ? { body: null, dropContentType: false }
+    : replayableRedirectBody(fetchRequest);
+
+  const omit = new Set<string>();
+  if (crossOrigin) {
+    for (const headerName of CROSS_ORIGIN_REMOVED_HEADERS) {
+      omit.add(headerName);
+    }
+  }
+  if (rewriteMethod) {
+    for (const headerName of REQUEST_BODY_HEADERS) {
+      omit.add(headerName);
+    }
+  }
+  if (replayed.dropContentType) {
+    omit.add('content-type');
+  }
+  const headers = headersForRedirect(fetchRequest.headers, omit);
+
+  const redirectInit: RequestPonyfillInit = {
+    method: rewriteMethod ? 'GET' : fetchRequest.method,
+    headers,
+    body: replayed.body,
+    redirect: fetchRequest.redirect,
+    credentials: fetchRequest.credentials,
+    mode: fetchRequest.mode,
+    cache: fetchRequest.cache,
+    integrity: fetchRequest.integrity,
+    keepalive: fetchRequest.keepalive,
+    referrer: fetchRequest.referrer,
+    referrerPolicy: fetchRequest.referrerPolicy,
+    duplex: fetchRequest.duplex,
+    ...(fetchRequest.headersSerializer
+      ? { headersSerializer: fetchRequest.headersSerializer }
+      : {}),
+    ...(fetchRequest.agent != null ? { agent: fetchRequest.agent } : {}),
+    ...(fetchRequest._signal ? { signal: fetchRequest._signal } : {}),
+  };
+
+  return new PonyfillRequest(redirectedUrl, redirectInit);
+}
 
 function getRequestFnForProtocol(url: string) {
   if (url.startsWith('http:')) {
@@ -70,7 +200,7 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
         method: fetchRequest.method,
         headers: nodeHeaders,
         signal,
-        agent: resolveNodeHttpAgent(fetchRequest),
+        agent: fetchRequest.agent,
       };
       // Probe once on first https use; override only if this Node build is affected
       // (https://github.com/nodejs/node/issues/64032).
@@ -123,22 +253,48 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
             return;
           }
           if (fetchRequest.redirect === 'follow') {
-            const redirectResponse$ = followHttpRedirect(
-              fetchRequest,
-              location,
-              nodeResponse.statusCode,
-              fetchNodeHttp,
+            const redirectCount = redirectCounts.get(fetchRequest) ?? 0;
+            if (redirectCount >= MAX_REDIRECTS) {
+              // Deno rejects with this message. Bun uses TooManyRedirects.
+              const redirectError = new TypeError(
+                `Fetch failed: Maximum number of redirects (${MAX_REDIRECTS}) reached`,
+              );
+              (redirectError as TypeError & { code: string }).code = 'TooManyRedirects';
+              reject(redirectError);
+              nodeResponse.resume();
+              return;
+            }
+            let redirectedUrl: URL;
+            try {
+              redirectedUrl = new PonyfillURL(location, fetchRequest.parsedUrl || fetchRequest.url);
+            } catch (error) {
+              reject(error);
+              nodeResponse.resume();
+              return;
+            }
+            let redirectRequest: PonyfillRequest<TRequestJSON>;
+            try {
+              redirectRequest = createRedirectRequest(
+                fetchRequest,
+                redirectedUrl,
+                nodeResponse.statusCode,
+              );
+            } catch (error) {
+              reject(error);
+              nodeResponse.resume();
+              return;
+            }
+            redirectCounts.set(redirectRequest, redirectCount + 1);
+            const redirectResponse$ = fetchNodeHttp(redirectRequest);
+            resolve(
+              redirectResponse$.then(redirectResponse => {
+                redirectResponse.redirected = true;
+                return redirectResponse;
+              }),
             );
-            resolve(redirectResponse$);
             nodeResponse.resume();
             return;
           }
-        }
-
-        const responseHeaders = { ...nodeResponse.headers } as Record<string, string>;
-        if (outputStream) {
-          delete responseHeaders['content-encoding'];
-          delete responseHeaders['content-length'];
         }
 
         let body: Readable;
@@ -171,7 +327,7 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
         const ponyfillResponse = new PonyfillResponse(body, {
           status: statusCode,
           statusText,
-          headers: responseHeaders,
+          headers: nodeResponse.headers as Record<string, string>,
           url: fetchRequest.url,
           signal,
         });

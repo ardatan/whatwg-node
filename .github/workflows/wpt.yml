@@ -38,7 +38,7 @@ jobs:
       - name: Init WPT submodule (shallow)
         run: git submodule update --init --depth 1 -- test/web-platform-tests/wpt
 
-      - name: Install WPT system deps
+      - name: Install Required Libraries
         run: sudo apt update && sudo apt install -y python3 python3-venv
 
       - name: Setup env

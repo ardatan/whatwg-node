@@ -48,8 +48,6 @@ module.exports = {
     // parse import.meta in the imported runner, and loading node:test leaves an open handle.
     '<rootDir>/test/web-platform-tests/expectation-drift\\.test\\.mjs$',
     ...(!process.env.LEAK_TEST ? ['<rootDir>/scripts/leak-warmup\\.spec\\.ts$'] : []),
-    // Remote httpbin/github sockets; covered by unit tests, not --detectLeaks.
-    ...(process.env.LEAK_TEST ? ['<rootDir>/packages/node-fetch/tests/fetch\\.spec\\.ts$'] : []),
   ],
   moduleNameMapper: pathsToModuleNameMapper(tsconfig.compilerOptions.paths, {
     prefix: `${ROOT_DIR}/`,

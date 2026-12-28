@@ -102,19 +102,7 @@ export function destroyOnAbort(src: Readable, signal: AbortSignal) {
     srcRef.deref()?.removeListener('close', cleanup);
   }
   function onAbort() {
-    const signal = signalRef.deref();
-    const reason = signal?.reason;
-    const err =
-      reason instanceof Error && reason.name === 'AbortError'
-        ? reason
-        : (() => {
-            const abortErr = new AbortError();
-            if (reason instanceof Error && reason.message) {
-              abortErr.message = reason.message;
-            }
-            return abortErr;
-          })();
-    srcRef.deref()?.destroy(err);
+    srcRef.deref()?.destroy(new AbortError());
     cleanup();
   }
   signal.addEventListener('abort', onAbort, { once: true });

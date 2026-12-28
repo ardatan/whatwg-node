@@ -149,7 +149,7 @@ describe('Redirect safety', () => {
         expect(sinkHeaders?.authorization).toBeUndefined();
         expect(sinkHeaders?.cookie).toBeUndefined();
         expect(sinkHeaders?.['proxy-authorization']).toBeUndefined();
-        if (implementationName === 'node-http' && !globalThis.Bun) {
+        if (implementationName !== 'native' && !globalThis.Bun) {
           expect(sinkHeaders?.cookie2).toBeUndefined();
         }
         expect(sinkHeaders?.['x-trace']).toBe('keep-me');

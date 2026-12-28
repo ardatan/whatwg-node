@@ -37,8 +37,6 @@
     "@fastify/busboy": "^3.2.3",
     "@whatwg-node/disposablestack": "^0.1.0",
     "@whatwg-node/promise-helpers": "^2.0.2",
-    "http-proxy-agent": "^7.0.2",
-    "https-proxy-agent": "^7.0.6",
     "tslib": "^2.9.1"
   },
   "devDependencies": {

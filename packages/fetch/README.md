@@ -32,7 +32,7 @@ recommend to use this package, because this package implements them for Node.js 
 way.
 
 - [See problems with the global fetch/undici in Node.js](https://github.com/nodejs/undici/issues/1203)
-- - We offer a patched version of `node-fetch` that doesn't use `undici.fetch` and Node.js streams
+- - We offer a patched version of `node-fetch` that doesn't use `undici` and Node.js streams
     internally, so it's more efficient than the native one.
 - [See problems with text encoding API in Node.js](https://github.com/nodejs/node/issues/39879)
 - - We use [`Buffer`](https://nodejs.org/api/buffer.html) instead of the native one, because
@@ -43,36 +43,37 @@ way.
   fetch doesn't support `file:` protocol. `@whatwg-node/fetch` allows you to support it in platform
   agnostic way.
 
-### Faster HTTP Client in Node.js with HTTP/2 support
+### Opt-in `undici` transport in Node.js
 
-On **Node.js**, the default HTTP transport is `node:http`. You can opt in to an optional
-[`undici`](https://www.npmjs.com/package/undici) transport that uses undici's low-level `dispatch`
-API with DNS caching, redirect following, response decompression, and HTTP/2 (not `undici.fetch`).
-Bun and Deno keep using their native fetch / `node:http` fallback.
+On Node.js, requests go through `node:http` and `node:https` by default. You can opt in to
+[`undici`](https://www.npmjs.com/package/undici) as the transport instead. The ponyfill keeps its
+own `Request`, `Response` and streams and only uses undici's low-level `dispatch` API. This path
+also supports HTTP/2.
 
-Install undici, then enable the transport explicitly:
+Install `undici` 7 or later in your application:
 
 ```bash
 npm install undici
 ```
 
+Then enable the transport with an environment variable:
+
 ```bash
 WHATWG_NODE_ENABLE_UNDICI=1 node app.js
 ```
 
-```ts
-import { fetch } from '@whatwg-node/fetch'
+Or enable it from code:
 
+```ts
 globalThis[Symbol.for('whatwg-node.enable-undici')] = true
 ```
 
-Both paths honor `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` when no custom `agent` is set on the
-request. Disable the undici transport with `WHATWG_NODE_DISABLE_UNDICI=1` or
-`globalThis[Symbol.for('whatwg-node.disable-undici')] = true` (used by WPT).
+The undici transport honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, including a `proxyEnv` set
+on the global agent of `node:http`. It also uses the TLS options of the global `https` agent.
 
-An optional buffered fast path (`WHATWG_NODE_UNDICI_BUFFERED=1` or
-`Symbol.for('whatwg-node.enable-undici-buffered')`) buffers small non-streaming response bodies when
-the undici transport is enabled.
+`node:http` is still used when `undici` cannot be found from the working directory or the entry
+script, when a request has its own `agent`, and when the global agent of `node:http` or `node:https`
+is a custom one. Bun and Deno ignore this option.
 
 ### Handling file uploads with Fetch API
 

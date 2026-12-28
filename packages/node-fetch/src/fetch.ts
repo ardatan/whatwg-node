@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createReadStream, promises as fsPromises } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fetchNodeHttp } from './fetchNodeHttp.js';
-import { fetchUndici } from './fetchUndici.js';
+import { fetchUndici, hasCustomGlobalAgent } from './fetchUndici.js';
 import { getUndici, isUndiciTransportEnabled } from './getUndici.js';
 import { PonyfillRequest, RequestPonyfillInit } from './Request.js';
 import { PonyfillResponse } from './Response.js';
@@ -106,19 +106,16 @@ export function fetchPonyfill<TResponseJSON = any, TRequestJSON = any>(
     const response = getResponseForBlob(fetchRequest.url);
     return fakePromise(response);
   }
-  if (shouldUseUndiciTransport(fetchRequest)) {
-    return fetchUndici(fetchRequest);
+  if (fetchRequest.agent == null && isUndiciTransportEnabled()) {
+    const undici = getUndici();
+    const protocol = fetchRequest.parsedUrl.protocol;
+    if (
+      undici &&
+      (protocol === 'http:' || protocol === 'https:') &&
+      !hasCustomGlobalAgent(protocol)
+    ) {
+      return fetchUndici(undici, fetchRequest);
+    }
   }
   return fetchNodeHttp(fetchRequest);
-}
-
-function shouldUseUndiciTransport(fetchRequest: PonyfillRequest): boolean {
-  if (!isUndiciTransportEnabled() || !getUndici()) {
-    return false;
-  }
-  if (fetchRequest.agent != null) {
-    return false;
-  }
-  const href = fetchRequest.parsedUrl?.href ?? fetchRequest.url;
-  return href.startsWith('http://') || href.startsWith('https://');
 }

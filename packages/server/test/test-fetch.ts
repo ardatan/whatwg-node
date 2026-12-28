@@ -6,15 +6,13 @@ import type { Dispatcher } from 'undici';
 import { afterAll, afterEach, beforeAll, describe } from '@jest/globals';
 import { patchSymbols } from '@whatwg-node/disposablestack';
 import { createFetch } from '@whatwg-node/fetch';
-import { closeSharedUndiciAgent } from '../../node-fetch/src/fetchUndici';
-import { ENABLE_UNDICI_TRANSPORT_KEY, getUndici } from '../../node-fetch/src/getUndici';
+import { closeUndiciTransport } from '../../node-fetch/src/fetchUndici';
+import { ENABLE_UNDICI_TRANSPORT, getUndici } from '../../node-fetch/src/getUndici';
 import { createServerAdapter } from '../src/createServerAdapter';
 import { FetchAPI } from '../src/types';
 
 patchSymbols();
 const describeIf = (condition: boolean) => (condition ? describe : describe.skip);
-const DISABLE_UNDICI = Symbol.for('whatwg-node.disable-undici');
-
 export function runTestsForEachFetchImpl(
   callback: (
     implementationName: string,
@@ -23,28 +21,17 @@ export function runTestsForEachFetchImpl(
       createServerAdapter: typeof createServerAdapter;
     },
   ) => void,
-  opts: { noNativeFetch?: boolean; noUndici?: boolean } = {},
+  opts: { noNativeFetch?: boolean } = {},
 ) {
-  // Resolve lazily so merely importing this helper (e.g. a LEAK_TEST-skipped
-  // suite) does not load undici into the Jest isolate.
-  const undiciAvailable = !opts.noUndici && !!getUndici();
   describeIf(!globalThis.Deno)('Ponyfill', () => {
-    describeIf(undiciAvailable)('undici', () => {
+    describeIf(!globalThis.Bun)('undici', () => {
       beforeAll(() => {
-        (globalThis as Record<symbol, unknown>)[DISABLE_UNDICI] = false;
-        (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT_KEY] = true;
-      });
-      afterEach(async () => {
-        if (process.env.LEAK_TEST) {
-          await closeSharedUndiciAgent();
-          globalThis.gc?.();
+        if (!getUndici()) {
+          throw new Error('undici could not be loaded');
         }
+        enableUndiciTransport();
       });
-      afterAll(async () => {
-        await closeSharedUndiciAgent();
-        delete (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT_KEY];
-        globalThis.gc?.();
-      });
+      afterAll(disableUndiciTransport);
       const fetchAPI = createFetch({ skipPonyfill: false });
       callback('undici', {
         fetchAPI,
@@ -56,14 +43,9 @@ export function runTestsForEachFetchImpl(
       });
     });
     describe('node-http', () => {
-      beforeAll(() => {
-        (globalThis as Record<symbol, unknown>)[DISABLE_UNDICI] = true;
-      });
       afterAll(() => {
         httpGlobalAgent.destroy();
         httpsGlobalAgent.destroy();
-        (globalThis as Record<symbol, unknown>)[DISABLE_UNDICI] = false;
-        delete (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT_KEY];
       });
       const fetchAPI = createFetch({ skipPonyfill: false });
       callback('node-http', {
@@ -106,13 +88,17 @@ export function runTestsForEachFetchImpl(
   afterEach(() => {
     globalThis?.gc?.();
   });
-  afterAll(async () => {
-    if (!process.env.LEAK_TEST) {
-      return;
-    }
-    await closeSharedUndiciAgent();
-    globalThis.gc?.();
-    await setTimeout(100);
-    globalThis.gc?.();
-  });
+}
+
+export function enableUndiciTransport() {
+  (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT] = true;
+}
+
+export async function disableUndiciTransport() {
+  delete (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT];
+  await closeUndiciTransport();
+  if (process.env.LEAK_TEST) {
+    // undici keeps a shared 500 ms timer until its next tick after the last connection.
+    await setTimeout(600);
+  }
 }

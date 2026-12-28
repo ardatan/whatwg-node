@@ -1,460 +1,412 @@
-import { STATUS_CODES } from 'node:http';
-import { PassThrough, Readable } from 'node:stream';
+import http, { STATUS_CODES } from 'node:http';
+import https from 'node:https';
+import { getDefaultHighWaterMark, Readable, type Transform } from 'node:stream';
 import zlib from 'node:zlib';
-import type { Dispatcher } from 'undici';
-import { fakeRejectPromise } from '@whatwg-node/promise-helpers';
 import { getHttpsCheckServerIdentity } from './checkServerIdentity.js';
-import { canUseBufferedUndiciRequest, fetchUndiciBuffered } from './fetchUndiciBuffered.js';
-import { getUndici } from './getUndici.js';
-import { createEnvHttpProxyDispatcher } from './httpEnvProxy.js';
-import { followHttpRedirect } from './httpRedirect.js';
-import { PonyfillRequest } from './Request.js';
+import {
+  createRedirectRequest,
+  fetchNodeHttp,
+  MAX_REDIRECTS,
+  redirectCounts,
+} from './fetchNodeHttp.js';
+import type {
+  UndiciController,
+  UndiciDispatcher,
+  UndiciHeaders,
+  UndiciModule,
+} from './getUndici.js';
+import type { PonyfillRequest } from './Request.js';
 import { PonyfillResponse } from './Response.js';
+import { PonyfillURL } from './URL.js';
 import {
   DEFAULT_ACCEPT_ENCODING,
-  destroyOnAbort,
   getHeadersObj,
   isNodeReadable,
+  pipeThrough,
   shouldRedirect,
 } from './utils.js';
 
-let sharedAgent: Dispatcher | undefined;
-const ephemeralAgents = new Set<Dispatcher>();
-const pendingAgentTeardowns = new Set<Promise<void>>();
+type ProxyEnv = Record<string, string | undefined>;
 
-async function teardownDispatcher(dispatcher: Dispatcher): Promise<void> {
-  try {
-    await dispatcher.close();
-  } catch {
-    // ignore
-  }
-  try {
-    await dispatcher.destroy();
-  } catch {
-    // ignore
-  }
+interface GlobalAgentOptions {
+  proxyEnv?: ProxyEnv | undefined;
+  ca?: unknown;
+  cert?: unknown;
+  key?: unknown;
+  pfx?: unknown;
+  passphrase?: string;
+  rejectUnauthorized?: boolean;
+  checkServerIdentity?: unknown;
+  minVersion?: string;
+  maxVersion?: string;
+  ciphers?: string;
 }
 
-function trackTeardown(dispatcher: Dispatcher): Promise<void> {
-  const job = teardownDispatcher(dispatcher).finally(() => {
-    pendingAgentTeardowns.delete(job);
-  });
-  pendingAgentTeardowns.add(job);
-  return job;
+const TLS_OPTIONS = [
+  'ca',
+  'cert',
+  'key',
+  'pfx',
+  'passphrase',
+  'rejectUnauthorized',
+  'checkServerIdentity',
+  'minVersion',
+  'maxVersion',
+  'ciphers',
+] as const;
+
+interface GlobalAgent {
+  constructor: unknown;
+  options: GlobalAgentOptions;
+  createConnection: unknown;
+  addRequest: unknown;
 }
 
-/** Close shared / ephemeral undici agents (leak tests / suite teardown). */
-export async function closeSharedUndiciAgent(): Promise<void> {
-  const agent = sharedAgent;
-  sharedAgent = undefined;
-  const pending = [...ephemeralAgents];
-  ephemeralAgents.clear();
-
-  for (const dispatcher of [agent, ...pending]) {
-    if (dispatcher) {
-      trackTeardown(dispatcher);
-    }
-  }
-  await Promise.all([...pendingAgentTeardowns]);
-}
-
-function wrapDnsSkipBracketedIPv6(
-  dnsInterceptor: Dispatcher.DispatcherComposeInterceptor,
-): Dispatcher.DispatcherComposeInterceptor {
-  // Node 25+ keeps brackets in URL.hostname for IPv6 (`[::1]`). undici's dns
-  // interceptor uses `isIP(hostname)` which fails on bracketed forms and then
-  // `dns.lookup('[::1]')` throws ENOTFOUND. Skip the interceptor for those hosts.
-  return dispatch => {
-    const withDns = dnsInterceptor(dispatch);
-    return (opts, handler) => {
-      if (opts.origin != null) {
-        const origin = opts.origin instanceof URL ? opts.origin : new URL(String(opts.origin));
-        if (origin.hostname.startsWith('[')) {
-          return dispatch(opts, handler);
-        }
-      }
-      return withDns(opts, handler);
-    };
-  };
-}
-
-function createComposedAgent(): Dispatcher {
-  const undici = getUndici();
-  if (!undici) {
-    throw new Error('undici is not available');
-  }
-  // allowH2 defaults to true in undici; only override TLS identity when this
-  // Node build still has the IPv6 IP-SAN regression (same as fetchNodeHttp).
-  const checkServerIdentity = getHttpsCheckServerIdentity();
-  const agentOpts: Record<string, unknown> = checkServerIdentity
-    ? {
-        connect: {
-          checkServerIdentity,
-        },
-      }
-    : {};
-  if (process.env.LEAK_TEST) {
-    // Prefer short-lived sockets so --detectLeaks does not retain keep-alive pools.
-    agentOpts.connections = 1;
-    agentOpts.pipelining = 0;
-    agentOpts.keepAliveTimeout = 1;
-    agentOpts.keepAliveMaxTimeout = 1;
-  }
-  const baseDispatcher = createEnvHttpProxyDispatcher(agentOpts) ?? new undici.Agent(agentOpts);
-  // Fetch redirect semantics are applied in fetchUndici (shared with node:http).
-  const decompress = undici.interceptors.decompress({ skipErrorResponses: false });
-  if (process.env.LEAK_TEST) {
-    return baseDispatcher.compose(decompress);
-  }
-  return baseDispatcher.compose(
-    wrapDnsSkipBracketedIPv6(
-      undici.interceptors.dns({
-        maxTTL: 10 * 60 * 1000,
-      }),
-    ),
-    decompress,
+/**
+ * A replaced global agent, such as a proxy agent from another library, can only be
+ * honored by `node:http` itself.
+ */
+export function hasCustomGlobalAgent(protocol: string): boolean {
+  const secure = protocol === 'https:';
+  const Agent: unknown = secure ? https.Agent : http.Agent;
+  const agent = (secure ? https.globalAgent : http.globalAgent) as unknown as GlobalAgent;
+  const prototype = (Agent as { prototype: GlobalAgent }).prototype;
+  return (
+    agent.constructor !== Agent ||
+    agent.createConnection !== prototype.createConnection ||
+    agent.addRequest !== prototype.addRequest
   );
 }
 
-function stripWireBodyHeaders(headers: Record<string, string | string[] | undefined>) {
-  delete headers['content-encoding'];
-  delete headers['content-length'];
+function readProxy(env: ProxyEnv, name: string): string {
+  return env[name.toLowerCase()] || env[name] || '';
 }
 
-function toFetchRejection(error: unknown): unknown {
-  if (error instanceof Error && error.name === 'InvalidArgumentError') {
+function optionsOf(agent: http.Agent): GlobalAgentOptions {
+  return (agent as unknown as GlobalAgent).options;
+}
+
+function proxyEnvOf(agent: http.Agent): ProxyEnv {
+  return optionsOf(agent).proxyEnv ?? process.env;
+}
+
+let dispatcher: UndiciDispatcher | undefined;
+const retired = new Set<UndiciDispatcher>();
+let dispatcherKey = '';
+let httpAgent: http.Agent | undefined;
+let httpsAgent: https.Agent | undefined;
+
+function getDispatcher(undici: UndiciModule): UndiciDispatcher {
+  const httpEnv = proxyEnvOf(http.globalAgent);
+  const httpsEnv = proxyEnvOf(https.globalAgent);
+  const httpProxy = readProxy(httpEnv, 'HTTP_PROXY');
+  const httpsProxy = readProxy(httpsEnv, 'HTTPS_PROXY') || readProxy(httpsEnv, 'HTTP_PROXY');
+  const noProxy = readProxy(httpEnv, 'NO_PROXY') || readProxy(httpsEnv, 'NO_PROXY');
+  const key = `${httpProxy}\n${httpsProxy}\n${noProxy}`;
+  if (
+    dispatcher &&
+    key === dispatcherKey &&
+    httpAgent === http.globalAgent &&
+    httpsAgent === https.globalAgent
+  ) {
+    return dispatcher;
+  }
+  const previous = dispatcher;
+  const globalOptions = optionsOf(https.globalAgent);
+  const connect: Record<string, unknown> = {};
+  const checkServerIdentity = getHttpsCheckServerIdentity();
+  if (checkServerIdentity) {
+    connect.checkServerIdentity = checkServerIdentity;
+  }
+  for (const option of TLS_OPTIONS) {
+    if (globalOptions[option] != null) {
+      connect[option] = globalOptions[option];
+    }
+  }
+  const options: Record<string, unknown> = {
+    connect,
+    allowH2: true,
+    // `node:http` has no such timeouts.
+    headersTimeout: 0,
+    bodyTimeout: 0,
+  };
+  dispatcher =
+    httpProxy || httpsProxy
+      ? new undici.EnvHttpProxyAgent({
+          ...options,
+          // Older undici versions do not apply `connect` to proxied requests.
+          requestTls: connect,
+          httpProxy,
+          httpsProxy,
+          noProxy,
+        })
+      : new undici.Agent(options);
+  dispatcherKey = key;
+  httpAgent = http.globalAgent;
+  httpsAgent = https.globalAgent;
+  if (previous) {
+    retired.add(previous);
+    previous.close().then(
+      () => retired.delete(previous),
+      () => retired.delete(previous),
+    );
+  }
+  return dispatcher;
+}
+
+/** Closes every connection of the undici transport. */
+export async function closeUndiciTransport(): Promise<void> {
+  const all = [...retired];
+  if (dispatcher) {
+    all.push(dispatcher);
+  }
+  dispatcher = undefined;
+  httpAgent = undefined;
+  httpsAgent = undefined;
+  retired.clear();
+  await Promise.all(all.map(d => d.destroy()));
+}
+
+function createDecompressor(encoding: string | undefined): Transform | undefined {
+  switch (encoding) {
+    case 'x-gzip':
+    case 'gzip':
+      return zlib.createGunzip();
+    case 'x-deflate':
+    case 'deflate':
+      return zlib.createInflate();
+    case 'x-deflate-raw':
+    case 'deflate-raw':
+      return zlib.createInflateRaw();
+    case 'br':
+      return zlib.createBrotliDecompress();
+    case 'zstd':
+      return zlib.createZstdDecompress();
+  }
+  return undefined;
+}
+
+function abortError(reason: unknown): Error {
+  const error = new Error('The operation was aborted', { cause: reason });
+  error.name = 'AbortError';
+  return error;
+}
+
+function toRequestError(error: Error): Error {
+  if (error.name === 'InvalidArgumentError') {
     return new TypeError(error.message, { cause: error });
   }
   return error;
 }
 
-function normalizeUndiciStreamError(error: unknown): Error {
-  if (!(error instanceof Error)) {
-    return new Error(String(error));
-  }
-  let current: Error | undefined = error;
-  for (let depth = 0; depth < 5 && current; depth++) {
-    const code = (current as NodeJS.ErrnoException).code;
-    if (code === 'ECONNRESET') {
-      const reset = new Error(current.message, { cause: error }) as NodeJS.ErrnoException;
-      reset.code = 'ECONNRESET';
-      return reset;
-    }
-    current = (current as Error & { cause?: Error }).cause;
-  }
-  if ((error as NodeJS.ErrnoException).code === 'UND_ERR_SOCKET') {
-    const reset = new Error(error.message, { cause: error }) as NodeJS.ErrnoException;
+function toBodyError(error: Error): Error {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === 'UND_ERR_SOCKET' || code === 'ECONNRESET') {
+    const reset: NodeJS.ErrnoException = new Error('aborted', { cause: error });
     reset.code = 'ECONNRESET';
     return reset;
   }
   return error;
 }
 
-function toAbortError(reason: unknown, fallbackMessage: string): Error {
-  if (reason instanceof Error && reason.name === 'AbortError') {
-    return reason;
-  }
-  const message =
-    reason instanceof Error && reason.message
-      ? reason.message
-      : fallbackMessage || 'The operation was aborted';
-  const err = new Error(message);
-  err.name = 'AbortError';
-  return err;
-}
-
-function getAgent(): { dispatcher: Dispatcher; ephemeral: boolean } {
-  // Leak tests use a fresh agent per request so pools are not retained in the
-  // module-level singleton after the suite ends.
-  if (process.env.LEAK_TEST) {
-    const dispatcher = createComposedAgent();
-    ephemeralAgents.add(dispatcher);
-    return { dispatcher, ephemeral: true };
-  }
-  if (!sharedAgent) {
-    sharedAgent = createComposedAgent();
-  }
-  return { dispatcher: sharedAgent, ephemeral: false };
-}
-
-/**
- * `interceptors.decompress` does not handle deflate-raw; keep a tiny fallback.
- */
-function createDeflateRawFallback(contentEncoding: string | string[] | undefined) {
-  const encoding = Array.isArray(contentEncoding)
-    ? contentEncoding[0]
-    : contentEncoding?.split(',')[0]?.trim();
-  if (encoding === 'deflate-raw' || encoding === 'x-deflate-raw') {
-    return zlib.createInflateRaw();
-  }
-  return undefined;
-}
-
 function getRequestBody(fetchRequest: PonyfillRequest): string | Buffer | Readable | null {
   if (fetchRequest['_buffer'] != null) {
-    return fetchRequest['_buffer'] as Buffer;
+    return fetchRequest['_buffer'];
   }
   if (fetchRequest['bodyType'] === 'String') {
     return fetchRequest['bodyInit'] as string;
   }
-  if (fetchRequest.body == null) {
+  const body = fetchRequest.body;
+  if (body == null) {
     return null;
   }
-  return isNodeReadable(fetchRequest.body)
-    ? (fetchRequest.body as Readable)
-    : Readable.from(fetchRequest.body);
+  return isNodeReadable(body) ? body : Readable.from(body);
+}
+
+function dropUnsupportedHeaders(headers: Record<string, string>) {
+  for (const name of Object.keys(headers)) {
+    const lower = name.toLowerCase();
+    if (lower === 'transfer-encoding' || lower === 'keep-alive' || lower === 'upgrade') {
+      delete headers[name];
+    }
+  }
 }
 
 export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
+  undici: UndiciModule,
   fetchRequest: PonyfillRequest<TRequestJSON>,
 ): Promise<PonyfillResponse<TResponseJSON>> {
-  const undici = getUndici();
-  if (!undici) {
-    return fakeRejectPromise(new Error('undici is not available'));
-  }
-
-  const headersSerializer: typeof getHeadersObj =
-    (fetchRequest.headersSerializer as any) || getHeadersObj;
-  const headers = headersSerializer(fetchRequest.headers);
-  headers['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
-  if (headers['user-agent'] == null && headers['User-Agent'] == null) {
-    headers['user-agent'] = 'node';
-  }
-
-  let signal: AbortSignal | undefined;
-  if (fetchRequest._signal === null) {
-    signal = undefined;
-  } else if (fetchRequest._signal) {
-    signal = fetchRequest._signal;
-  }
-
-  if (signal?.aborted) {
-    return fakeRejectPromise(signal.reason ?? new Error('The operation was aborted.'));
-  }
-
-  let parsedUrl: URL;
-  try {
-    parsedUrl = fetchRequest.parsedUrl ?? undici.parseURL(fetchRequest.url);
-  } catch (error) {
-    return fakeRejectPromise(error);
-  }
-  const body = getRequestBody(fetchRequest);
-  const { dispatcher, ephemeral } = getAgent();
-
-  if (canUseBufferedUndiciRequest(fetchRequest, body)) {
-    let released = false;
-    const releaseEphemeralAgent = () => {
-      if (!ephemeral || released) {
-        return;
-      }
-      released = true;
-      ephemeralAgents.delete(dispatcher);
-      trackTeardown(dispatcher).catch(() => undefined);
-    };
-    return fetchUndiciBuffered(fetchRequest, {
-      undici,
-      headers,
-      signal,
-      body,
-      dispatcher,
-      releaseEphemeralAgent,
-    });
-  }
-
-  return new Promise<PonyfillResponse<TResponseJSON>>((resolve, reject) => {
-    let outputStream: PassThrough | undefined;
-    let settled = false;
-    let redirectHistory: URL[] | undefined;
-    let responseEnded = false;
-    let pendingRedirect: { location: string; statusCode: number } | undefined;
-    let dispatchController: Dispatcher.DispatchController | undefined;
-    let removeAbortListener: (() => void) | undefined;
-    let released = false;
-
-    function releaseEphemeralAgent() {
-      if (!ephemeral || released) {
-        return;
-      }
-      released = true;
-      ephemeralAgents.delete(dispatcher);
-      trackTeardown(dispatcher).catch(() => undefined);
+  return new Promise((resolve, reject) => {
+    const signal = fetchRequest._signal || undefined;
+    if (signal?.aborted) {
+      reject(abortError(signal.reason));
+      return;
     }
-
-    function abortError(reason: unknown, fallbackMessage: string): Error {
-      return toAbortError(reason, fallbackMessage);
+    const url = fetchRequest.parsedUrl;
+    const headersSerializer: typeof getHeadersObj =
+      (fetchRequest.headersSerializer as any) || getHeadersObj;
+    const headers = headersSerializer(fetchRequest.headers);
+    headers['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
+    if (headers['user-agent'] == null && headers['User-Agent'] == null) {
+      headers['user-agent'] = 'node';
     }
+    if ((url.username || url.password) && headers['authorization'] == null) {
+      const credentials = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`;
+      headers['authorization'] = `Basic ${Buffer.from(credentials).toString('base64')}`;
+    }
+    dropUnsupportedHeaders(headers);
 
-    function settleReject(error: unknown) {
-      removeAbortListener?.();
-      if (settled) {
-        outputStream?.destroy(abortError(error, 'Request failed'));
-        releaseEphemeralAgent();
+    let controller: UndiciController | undefined;
+    let source: Readable | undefined;
+    let ended = false;
+
+    const onAbort = () => {
+      const error = abortError(signal!.reason);
+      if (source) {
+        const stream = source;
+        // `node:http` also fails the body on a later tick.
+        process.nextTick(() => stream.destroy(error));
         return;
       }
-      settled = true;
-      releaseEphemeralAgent();
       reject(error);
-    }
-
-    function settleResolve(response: PonyfillResponse<TResponseJSON>) {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      // Keep the abort listener until the body finishes so mid-stream
-      // AbortSignal still tears down the undici connection / output stream.
-      resolve(response);
-    }
-
-    if (signal) {
-      const onAbort = () => {
-        // Preserve AbortSignal.reason for the fetch rejection (WPT); undici
-        // DispatchController.abort requires an Error instance.
-        const reason = signal.reason ?? new Error('The operation was aborted.');
-        removeAbortListener?.();
-        dispatchController?.abort(abortError(reason, 'The operation was aborted.'));
-        outputStream?.destroy(abortError(reason, 'The operation was aborted.'));
-        settleReject(reason);
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      removeAbortListener = () => signal.removeEventListener('abort', onAbort);
-    }
+      controller?.abort(error);
+    };
+    const release = () => signal?.removeEventListener('abort', onAbort);
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
-      dispatcher.dispatch(
+      getDispatcher(undici).dispatch(
         {
-          origin: parsedUrl.origin,
-          path: parsedUrl.search ? `${parsedUrl.pathname}${parsedUrl.search}` : parsedUrl.pathname,
-          method: fetchRequest.method as Dispatcher.HttpMethod,
+          origin: url.origin,
+          path: url.pathname + url.search,
+          method: fetchRequest.method,
           headers,
-          body: body ?? undefined,
-          // @ts-expect-error undici reads maxRedirections from dispatch opts for redirect interceptor
-          maxRedirections: 0,
+          body: getRequestBody(fetchRequest),
         },
         {
-          onRequestStart(controller, context) {
-            dispatchController = controller;
-            if (Array.isArray(context?.history)) {
-              redirectHistory = context.history as URL[];
-            }
+          onRequestStart(c) {
+            controller = c;
             if (signal?.aborted) {
-              controller.abort(abortError(signal.reason, 'The operation was aborted.'));
+              c.abort(abortError(signal.reason));
             }
           },
-          onResponseStart(controller, statusCode, responseHeaders, statusMessage) {
+          onResponseStart(c, statusCode, responseHeaders: UndiciHeaders, statusMessage) {
+            controller = c;
             if (statusCode < 200) {
               return;
             }
-
-            const locationHeader = responseHeaders.location;
-            const location = Array.isArray(locationHeader) ? locationHeader[0] : locationHeader;
-
-            if (fetchRequest.redirect === 'follow' && location && shouldRedirect(statusCode)) {
-              pendingRedirect = { location, statusCode };
-              return;
-            }
-
-            if (fetchRequest.redirect === 'error' && location && shouldRedirect(statusCode)) {
-              const redirectError = new TypeError('Redirects are not allowed');
-              settleReject(redirectError);
-              controller.abort(redirectError);
-              return;
-            }
-
-            const rawDeflate = createDeflateRawFallback(responseHeaders['content-encoding']);
-            outputStream = rawDeflate || new PassThrough();
-            const responseHeadersOut = { ...responseHeaders } as Record<string, string>;
-            if (rawDeflate) {
-              stripWireBodyHeaders(responseHeadersOut);
-            }
-
-            // Response may already be resolved; still honor later aborts.
-            if (signal?.aborted) {
-              const reason = signal.reason ?? new Error('The operation was aborted.');
-              controller.abort(abortError(reason, 'The operation was aborted.'));
-              outputStream.destroy(abortError(reason, 'The operation was aborted.'));
-              settleReject(reason);
-              return;
-            }
-
-            if (signal) {
-              destroyOnAbort(outputStream, signal);
-            }
-            outputStream.on('drain', () => {
-              controller.resume();
-            });
-            outputStream.on('error', err => {
-              controller.abort(normalizeUndiciStreamError(err));
-            });
-            outputStream.on('close', () => {
-              if (!responseEnded && !outputStream!.readableEnded) {
-                dispatchController?.abort(new Error('Response body closed'));
+            const location = Array.isArray(responseHeaders.location)
+              ? responseHeaders.location[0]
+              : responseHeaders.location;
+            if (location && shouldRedirect(statusCode)) {
+              if (fetchRequest.redirect === 'error') {
+                release();
+                reject(new TypeError('Redirects are not allowed'));
+                return;
               }
-              releaseEphemeralAgent();
-            });
-            let statusText = statusMessage || STATUS_CODES[statusCode];
-            if (statusText == null) {
-              statusText = '';
+              if (fetchRequest.redirect === 'follow') {
+                release();
+                try {
+                  const redirectCount = redirectCounts.get(fetchRequest) ?? 0;
+                  if (redirectCount >= MAX_REDIRECTS) {
+                    const redirectError = new TypeError(
+                      `Fetch failed: Maximum number of redirects (${MAX_REDIRECTS}) reached`,
+                    );
+                    (redirectError as TypeError & { code: string }).code = 'TooManyRedirects';
+                    throw redirectError;
+                  }
+                  const redirectedUrl = new PonyfillURL(location, url);
+                  const next = createRedirectRequest(fetchRequest, redirectedUrl, statusCode);
+                  redirectCounts.set(next, redirectCount + 1);
+                  const protocol = redirectedUrl.protocol;
+                  if (protocol !== 'http:' && protocol !== 'https:') {
+                    throw new TypeError(`Unsupported protocol: ${protocol}`);
+                  }
+                  const nextResponse$ = hasCustomGlobalAgent(protocol)
+                    ? fetchNodeHttp<TResponseJSON, TRequestJSON>(next)
+                    : fetchUndici<TResponseJSON, TRequestJSON>(undici, next);
+                  resolve(
+                    nextResponse$.then(response => {
+                      response.redirected = true;
+                      return response;
+                    }),
+                  );
+                } catch (error) {
+                  reject(error);
+                }
+                return;
+              }
             }
 
-            const redirected = (redirectHistory?.length ?? 0) > 1;
-            const responseUrl =
-              redirectHistory && redirectHistory.length > 0
-                ? redirectHistory[redirectHistory.length - 1]!.href
-                : fetchRequest.url;
-            const response = new PonyfillResponse(outputStream, {
-              status: statusCode,
-              statusText,
-              headers: rawDeflate
-                ? responseHeadersOut
-                : (responseHeaders as Record<string, string>),
-              url: responseUrl,
-              signal,
+            const stream = new Readable({
+              highWaterMark: 2 * getDefaultHighWaterMark(false),
+              read() {
+                controller!.resume();
+              },
+              destroy(error, callback) {
+                release();
+                if (!ended) {
+                  ended = true;
+                  controller!.abort(error ?? new Error('Response body was closed'));
+                }
+                callback(error);
+              },
             });
-            response.redirected = redirected;
-            settleResolve(response);
+            source = stream;
+            const encoding = responseHeaders['content-encoding'];
+            const decompressor = createDecompressor(
+              Array.isArray(encoding) ? encoding[0] : encoding,
+            );
+            if (decompressor) {
+              pipeThrough({
+                src: stream,
+                dest: decompressor,
+                onError: e => {
+                  if (!stream.destroyed) {
+                    stream.destroy(e);
+                  }
+                },
+              });
+            } else {
+              // Nobody may be reading yet when the connection fails.
+              stream.on('error', () => {});
+            }
+            resolve(
+              new PonyfillResponse(decompressor ?? stream, {
+                status: statusCode,
+                statusText: statusMessage || STATUS_CODES[statusCode] || '',
+                headers: responseHeaders as Record<string, string>,
+                url: fetchRequest.url,
+                signal,
+              }),
+            );
           },
-          onResponseData(controller, chunk) {
-            if (pendingRedirect) {
-              return;
-            }
-            if (!outputStream) {
-              return;
-            }
-            if (!outputStream.write(chunk)) {
-              controller.pause();
+          onResponseData(c, chunk) {
+            if (source && !ended && !source.push(chunk)) {
+              c.pause();
             }
           },
           onResponseEnd() {
-            responseEnded = true;
-            if (pendingRedirect) {
-              removeAbortListener?.();
-              const { location, statusCode: redirectStatus } = pendingRedirect;
-              pendingRedirect = undefined;
-              releaseEphemeralAgent();
-              followHttpRedirect(fetchRequest, location, redirectStatus, fetchUndici)
-                .then(settleResolve)
-                .catch(err => settleReject(toFetchRejection(err)));
+            ended = true;
+            release();
+            source?.push(null);
+          },
+          onResponseError(_c, error) {
+            release();
+            if (source) {
+              if (!ended) {
+                ended = true;
+                source.destroy(toBodyError(error));
+              }
               return;
             }
-            removeAbortListener?.();
-            outputStream?.end();
-            if (!outputStream) {
-              releaseEphemeralAgent();
-            }
-          },
-          onResponseError(_controller, error) {
-            const rejection = normalizeUndiciStreamError(toFetchRejection(error) as Error);
-            if (outputStream) {
-              outputStream.destroy(rejection);
-            } else {
-              settleReject(rejection);
-            }
+            reject(toRequestError(error));
           },
         },
       );
     } catch (error) {
-      settleReject(error);
+      release();
+      reject(toRequestError(error as Error));
     }
   });
 }

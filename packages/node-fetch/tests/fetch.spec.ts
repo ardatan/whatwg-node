@@ -9,13 +9,10 @@ function testIf(condition: boolean, name: string, fn: () => void) {
   return condition ? it(name, fn) : it.skip(name, fn);
 }
 
-const describeIf = (condition: boolean) => (condition ? describe : describe.skip);
-
-// Entire suite hits httpbin/github; remote TLS sockets trip Jest --detectLeaks with undici.
-describeIf(!process.env.LEAK_TEST)('Node Fetch Ponyfill', () => {
+describe('Node Fetch Ponyfill', () => {
   runTestsForEachFetchImpl(
     (
-      implName,
+      _implName,
       {
         fetchAPI: {
           fetch: fetchPonyfill,
@@ -175,32 +172,23 @@ describeIf(!process.env.LEAK_TEST)('Node Fetch Ponyfill', () => {
       const describeIf = (condition: boolean) => (condition ? describe : describe.skip);
       // Deno does not uncompress responses automatically
       describeIf(!globalThis.Deno)('Compression', () => {
-        // After auto-decompress, encoding headers must be gone (decoded body).
-        // Node/Bun native fetch keep them; createFetch also forces native on Bun.
-        const expectDecodedHeaders = implName !== 'native' && !globalThis.Bun;
         it('should respect gzip', async () => {
           const response = await fetchPonyfill(baseUrl + '/gzip');
-          if (expectDecodedHeaders) {
-            expect(response.headers.get('content-encoding')).toBeNull();
-          }
+          expect(response.headers.get('content-encoding')).toBe('gzip');
           expect(response.status).toBe(200);
           const body = await response.json();
           expect(body.gzipped).toBe(true);
         });
         it('should respect deflate', async () => {
           const response = await fetchPonyfill(baseUrl + '/deflate');
-          if (expectDecodedHeaders) {
-            expect(response.headers.get('content-encoding')).toBeNull();
-          }
+          expect(response.headers.get('content-encoding')).toBe('deflate');
           expect(response.status).toBe(200);
           const body = await response.json();
           expect(body.deflated).toBe(true);
         });
         it('should respect brotli', async () => {
           const response = await fetchPonyfill(baseUrl + '/brotli');
-          if (expectDecodedHeaders) {
-            expect(response.headers.get('content-encoding')).toBeNull();
-          }
+          expect(response.headers.get('content-encoding')).toBe('br');
           expect(response.status).toBe(200);
           const body = await response.json();
           expect(body.brotli).toBe(true);
