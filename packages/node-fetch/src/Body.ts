@@ -48,6 +48,12 @@ export interface PonyfillBodyOptions {
   signal?: AbortSignal | undefined;
 }
 
+function isPonyfillResponseInstance(body: PonyfillBody): boolean {
+  return (
+    (body as Body & { [Symbol.toStringTag]?: string })[Symbol.toStringTag] === 'Response'
+  );
+}
+
 export class PonyfillBody<TJSON = any> implements Body {
   bodyUsed = false;
   contentType: string | null = null;
@@ -191,7 +197,7 @@ export class PonyfillBody<TJSON = any> implements Body {
     if (_body.readable.destroyed) {
       const errored = _body.readable.errored;
       // WPT: Request body methods may still run after abort; only Response bodies reject.
-      if (errored && this[Symbol.toStringTag] === 'Response') {
+      if (errored && isPonyfillResponseInstance(this)) {
         return fakeRejectPromise(errored);
       }
       return fakePromise((this._chunks = []));
@@ -384,7 +390,7 @@ export class PonyfillBody<TJSON = any> implements Body {
 
   buffer(): Promise<Buffer<ArrayBuffer>> {
     // WPT fetch/api/abort/request.any.js: Request#text() after abort must still succeed.
-    if (this[Symbol.toStringTag] === 'Response' && this._signal?.aborted) {
+    if (isPonyfillResponseInstance(this) && this._signal?.aborted) {
       const reason = this._signal.reason;
       if (reason instanceof Error && reason.name === 'AbortError') {
         return fakeRejectPromise(reason);
