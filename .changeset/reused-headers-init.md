@@ -1,5 +1,6 @@
 ---
 '@whatwg-node/node-fetch': patch
+'@whatwg-node/server': patch
 ---
 
 Do not write into the `headers` given to `fetch`, `Request`, `Response` and `Response.json`. The same

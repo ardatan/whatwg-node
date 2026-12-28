@@ -13,15 +13,19 @@ export class PonyfillHeaders implements Headers {
   private objectOriginalKeysOfHeadersInit: string[] = [];
   private _setCookies?: string[] | undefined;
   private ownsHeadersInit = false;
+  private sharesMap = false;
 
   constructor(private headersInit?: PonyfillHeadersInit) {
     if (headersInit instanceof PonyfillHeaders) {
       // Take over the state instead of wrapping the instance, so an unread record stays a record
       this.headersInit = headersInit.headersInit;
-      this._map = headersInit._map && new Map(headersInit._map);
+      this._map = headersInit._map;
       this._setCookies = headersInit._setCookies && [...headersInit._setCookies];
-      // Both instances share the record now, so the next write on either of them copies it
+      // Both instances share the record and the map now, so the next write on either of them copies it
       headersInit.ownsHeadersInit = false;
+      if (this._map) {
+        this.sharesMap = headersInit.sharesMap = true;
+      }
     } else if (!Array.isArray(headersInit) && isHeadersLike(headersInit)) {
       // Read it now, because the caller can still change it
       this.getMap();
@@ -149,6 +153,15 @@ export class PonyfillHeaders implements Headers {
     return this._map;
   }
 
+  private getWritableMap() {
+    const map = this.getMap();
+    if (this.sharesMap) {
+      this.sharesMap = false;
+      return (this._map = new Map(map));
+    }
+    return map;
+  }
+
   // A sequence can repeat a name, so it is iterated through the map, which combines the values
   private buildMapForSequence() {
     if (!this._map && Array.isArray(this.headersInit)) {
@@ -165,9 +178,10 @@ export class PonyfillHeaders implements Headers {
       this._setCookies.push(value);
       return;
     }
-    const existingValue = this.getMap().get(key);
+    const map = this.getWritableMap();
+    const existingValue = map.get(key);
     const finalValue = existingValue === undefined ? value : `${existingValue}, ${value}`;
-    this.getMap().set(key, finalValue);
+    map.set(key, finalValue);
   }
 
   get(name: string): string | null {
@@ -206,7 +220,7 @@ export class PonyfillHeaders implements Headers {
           this.ownsHeadersInit = true;
         }
         // The record can have the same name in another case
-        for (const existingKey of Object.keys(this.headersInit)) {
+        for (const existingKey in this.headersInit) {
           if (existingKey !== key && existingKey.toLowerCase() === key) {
             delete this.headersInit[existingKey];
           }
@@ -215,7 +229,7 @@ export class PonyfillHeaders implements Headers {
         return;
       }
     }
-    this.getMap().set(key, value);
+    this.getWritableMap().set(key, value);
   }
 
   delete(name: string): void {
@@ -226,7 +240,7 @@ export class PonyfillHeaders implements Headers {
       this._setCookies = [];
       return;
     }
-    this.getMap().delete(key);
+    this.getWritableMap().delete(key);
   }
 
   // Fetch iterates the result of "sort and combine": names ascending by byte order.

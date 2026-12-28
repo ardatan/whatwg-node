@@ -405,6 +405,20 @@ describe('Discard unread request body', () => {
         expect(second.done).toBe(true);
       });
 
+      it('copies the current headers of the request into a clone', () => {
+        const { req, res } = mockUWS('get');
+        req.forEach = visit => visit('x-test', '1');
+        const request = getRequestFromUWSRequest({
+          req,
+          res,
+          fetchAPI,
+          controller: new AbortController(),
+        });
+        request.headers.set('x-test', '2');
+        const clone = request.clone();
+        expect(clone.headers.get('x-test')).toBe('2');
+      });
+
       it('keeps a clone readable after cancel before empty final onData', async () => {
         const { req, res, deliver } = mockUWS();
         const request = getRequestFromUWSRequest({

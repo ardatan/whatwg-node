@@ -61,6 +61,25 @@ describe('Headers', () => {
         ['x-header', 'foo'],
       ]);
     });
+    it('separates two instances that share a map', () => {
+      const source = new PonyfillHeaders();
+      source.append('x-header', 'foo');
+      source.append('x-other', 'bar');
+      const first = new PonyfillHeaders(source);
+      const second = new PonyfillHeaders(first);
+      first.append('x-header', 'first');
+      second.delete('x-other');
+      source.set('x-header', 'source');
+      expect([...source]).toEqual([
+        ['x-header', 'source'],
+        ['x-other', 'bar'],
+      ]);
+      expect([...first]).toEqual([
+        ['x-header', 'foo, first'],
+        ['x-other', 'bar'],
+      ]);
+      expect([...second]).toEqual([['x-header', 'foo']]);
+    });
     it('separates two instances that share a record', () => {
       const source = new PonyfillHeaders({ 'x-header': 'foo' });
       source.set('x-header', 'owned');
