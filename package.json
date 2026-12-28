@@ -32,7 +32,7 @@
     "test:wpt": "npm run test:wpt:setup && node test/web-platform-tests/wpt-runner.mjs run /fetch /xhr/formdata /mimesniff",
     "test:wpt:setup": "node test/web-platform-tests/wpt-runner.mjs setup",
     "test:wpt:sync": "bash scripts/update-wpt.sh",
-    "ts:check": "tsc --noEmit --skipLibCheck",
+    "ts:check": "tsc --noEmit --skipLibCheck && npm run check --workspace=@benchmarks/compare",
     "version": "changeset version"
   },
   "optionalDependencies": {

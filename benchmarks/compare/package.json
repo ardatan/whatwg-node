@@ -1,0 +1,17 @@
+{
+  "name": "@benchmarks/compare",
+  "version": "0.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "bench:fetch": "node run.ts fetch",
+    "bench:server": "node run.ts server",
+    "bench:uws": "node run.ts uws",
+    "check": "tsc -p tsconfig.json",
+    "report": "node report.ts"
+  },
+  "devDependencies": {
+    "srvx": "1.0.11",
+    "undici": "8.14.1"
+  }
+}
