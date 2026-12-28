@@ -31,6 +31,11 @@ try something quickly, use `BENCH_ROUNDS`, `BENCH_SLICES`, `BENCH_SLICE_MS`, `BE
 - The contenders then take turns in 100 ms slices: 30 each per round for `fetch`, 40 for `server`
   and 60 for `uws`. The pull request and its base always run next to each other, and every second
   turn is reversed.
+- In `fetch` no contender runs twice in a row. A process that has just run is about 5 to 17% faster
+  in its next slice, and with the order of the other suites the pull request never gets such a
+  slice.
+- `fetch` samples also record the minor page faults per request in `faults`. The gate does not use
+  them. For the 1 MB bodies they differ a lot between processes and move the ratio of a round.
 - Slices with the same index are divided pairwise. The result is the median of the slices in a
   round, then the median of the rounds (8 for `fetch`, 9 for the others).
 - Every scenario checks the response, so a contender cannot win by doing less.

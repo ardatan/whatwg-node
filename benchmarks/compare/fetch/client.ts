@@ -50,9 +50,11 @@ export interface ClientRequest {
 }
 
 onRequest<ClientRequest>(async ({ durationMs }) => {
+  const faultsBefore = process.resourceUsage().minorPageFault;
   const cpu = process.cpuUsage();
   const { latencies, elapsedMs } = await drive(durationMs);
   const { user, system } = process.cpuUsage(cpu);
+  const faults = process.resourceUsage().minorPageFault - faultsBefore;
   latencies.sort((a, b) => a - b);
   const percentile = (p: number) => latencies[Math.floor((latencies.length - 1) * p)]!;
   return {
@@ -60,6 +62,7 @@ onRequest<ClientRequest>(async ({ durationMs }) => {
     p50: percentile(0.5),
     p99: percentile(0.99),
     cpu: (user + system) / 1000 / elapsedMs,
+    faults: faults / latencies.length,
   } satisfies Sample;
 });
 

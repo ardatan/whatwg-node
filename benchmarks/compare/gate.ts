@@ -17,7 +17,14 @@ export interface Sample {
   p99: number;
   /** CPU cores used by the measured process. */
   cpu: number;
+  /**
+   * Minor page faults per request. Not used by the gate. Large bodies fault differently
+   * from process to process, and that moves the ratio between rounds.
+   */
+  faults?: number;
 }
+
+type Metric = Exclude<keyof Sample, 'faults'>;
 
 export type SuiteName = 'fetch' | 'server' | 'uws';
 
@@ -98,7 +105,7 @@ export function median(values: number[]): number {
 }
 
 export function mergeSlices(slices: Sample[]): Sample {
-  const of = (key: keyof Sample) => median(slices.map(slice => slice[key]));
+  const of = (key: Metric) => median(slices.map(slice => slice[key]));
   return { rps: of('rps'), p50: of('p50'), p99: of('p99'), cpu: of('cpu') };
 }
 
@@ -268,7 +275,7 @@ export function renderMarkdown(
     ];
     rows.forEach(([id, label], index) => {
       const rounds = results.samples[scenario]?.[id]?.map(mergeSlices) ?? [];
-      const cell = (key: keyof Sample, format: (value: number) => string) =>
+      const cell = (key: Metric, format: (value: number) => string) =>
         rounds.length ? format(median(rounds.map(sample => sample[key]))) : 'n/a';
       const comparison = against(scenario, id);
       lines.push(

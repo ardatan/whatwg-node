@@ -8,6 +8,7 @@ import type { ClientRequest } from './fetch/client.ts';
 import { fetchScenarios } from './fetch/scenarios.ts';
 import { mergeSlices, type BenchResults, type Sample, type SuiteName } from './gate.ts';
 import { Child, stopAll } from './ipc.ts';
+import { turnOrder } from './order.ts';
 import { serverScenarios, uwsScenarios, type ServerScenario } from './server/scenarios.ts';
 import type { ServerKind } from './server/target.ts';
 
@@ -41,6 +42,11 @@ interface Suite {
   rounds: number;
   /** Slices per contender in a round. As many as fit in a CI job of 15 minutes. */
   slices: number;
+  /**
+   * Never run the same contender twice in a row. A fetch process that has just run is
+   * faster in its next slice, and the default order never gives that to the PR.
+   */
+  noRepeats?: boolean;
   /** Start a contender in a fresh process. */
   start(contender: Contender, scenario: string): Promise<Running>;
   stop?(): Promise<void>;
@@ -55,6 +61,7 @@ async function createFetchSuite(): Promise<Suite> {
     scenarios: Object.keys(fetchScenarios),
     rounds: 8,
     slices: 30,
+    noRepeats: true,
     async start({ id, root }, scenario) {
       const child = new Child(new URL('./fetch/client.ts', import.meta.url), [
         id,
@@ -173,22 +180,6 @@ const slices = envNumber('BENCH_SLICES', suite.slices);
 const scenarios = suite.scenarios.filter(id => !only || only.includes(id));
 
 /**
- * The PR and the base always run next to each other, because that comparison has the
- * least room for noise. Every second turn is reversed, so neither of them gains from
- * running later while the JIT is still improving. The competitors move around them.
- */
-function turnOrder(round: number, slice: number): number[] {
-  const turn = round + (slice >> 1);
-  const own = ours.map((_, i) => i);
-  const others = contenders.slice(own.length).map((_, i, all) => {
-    return own.length + ((turn + i) % all.length);
-  });
-  const before = turn % (others.length + 1);
-  const order = [...others.slice(0, before), ...own, ...others.slice(before)];
-  return slice % 2 ? order.reverse() : order;
-}
-
-/**
  * Every scenario and round gets new processes. JIT and heap state left by another
  * scenario split the 1 MB fetch results of two identical builds by up to 30%.
  * Within a round the contenders alternate in short slices, so a change of CPU speed
@@ -205,7 +196,11 @@ async function measureRound(scenario: string, round: number): Promise<Sample[][]
     }
     const taken = running.map((): Sample[] => []);
     for (let slice = 0; slice < slices; slice++) {
-      for (const position of turnOrder(round, slice)) {
+      for (const position of turnOrder(
+        { own: ours.length, total: contenders.length, noRepeats: suite.noRepeats ?? false },
+        round,
+        slice,
+      )) {
         taken[position]!.push(await running[position]!.drive(sliceMs));
       }
     }
