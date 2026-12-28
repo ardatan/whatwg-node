@@ -19,6 +19,16 @@ function tryDecode(
   }
 }
 
+// Cookies only allow spaces and tabs around names and values. `trim()` also removes others, like a
+// non-breaking space, which is part of the name for browsers.
+function trimWhitespace(str: string): string {
+  let start = 0;
+  let end = str.length;
+  while (start < end && (str[start] === ' ' || str[start] === '\t')) start++;
+  while (end > start && (str[end - 1] === ' ' || str[end - 1] === '\t')) end--;
+  return str.slice(start, end);
+}
+
 /**
  * Parse a cookie header.
  *
@@ -44,8 +54,8 @@ export function parse(str: string, options: ParseOptions = {}): Map<string, Cook
       continue;
     }
 
-    const key = pair.substr(0, eqIdx).trim();
-    let val = pair.substr(eqIdx + 1, pair.length).trim();
+    const key = trimWhitespace(pair.slice(0, eqIdx));
+    let val = trimWhitespace(pair.slice(eqIdx + 1));
 
     // quoted values
     if (val[0] === '"') {
