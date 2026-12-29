@@ -71,6 +71,20 @@ const NODE_REQUEST_INPUT = {} as unknown as RequestInfo;
 let nodeRequestBody: BodyPonyfillInit | null = null;
 let nodeRequestState: NodeRequestState | undefined;
 
+const inheritedRequestInitKeys = [
+  'agent',
+  'cache',
+  'credentials',
+  'duplex',
+  'headersSerializer',
+  'integrity',
+  'keepalive',
+  'method',
+  'mode',
+  'redirect',
+  'signal',
+] as const;
+
 export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements Request {
   constructor(input: RequestInfo | URL, options?: RequestPonyfillInit) {
     let _url: string | undefined;
@@ -102,8 +116,51 @@ export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements
     }
 
     if (options != null) {
-      bodyInit = options.body || null;
-      requestInit = options;
+      if (requestInit) {
+        // Members that `init` leaves out keep the input request's values
+        const inputRequest = requestInit as Record<string, unknown>;
+        // Read each member once below, so a getter cannot give two different values
+        const mergedInit: Record<string, unknown> = { formDataLimits: options.formDataLimits };
+        const initMembers = options as Record<string, unknown>;
+        for (const key of inheritedRequestInitKeys) {
+          // Read through property access so members defined as getters (e.g. on a Request) count
+          const value = initMembers[key];
+          if (value !== undefined) {
+            mergedInit[key] = value;
+          } else if (key === 'signal' && input instanceof PonyfillRequest) {
+            // Avoid the `signal` getter, which would create a signal on the input request
+            mergedInit[key] = input._signal;
+          } else {
+            mergedInit[key] = inputRequest[key];
+          }
+        }
+        mergedInit['referrer'] = options.referrer;
+        mergedInit['referrerPolicy'] = options.referrerPolicy;
+        const inputBody = bodyInit;
+        const initBody = options.body;
+        const method = (mergedInit['method'] as string | undefined)?.toUpperCase() || 'GET';
+        if (initBody != null) {
+          bodyInit = initBody;
+        } else if (method === 'GET' || method === 'HEAD') {
+          bodyInit = null;
+        }
+        const initHeaders = options.headers;
+        if (initHeaders !== undefined) {
+          mergedInit['headers'] = initHeaders;
+        } else {
+          const headers = new PonyfillHeaders(inputRequest['headers'] as PonyfillHeadersInit);
+          headers._snapshotHeadersInit();
+          // The input's Content-Length describes its body, not a replaced or dropped one
+          if (bodyInit !== inputBody) {
+            headers.delete('content-length');
+          }
+          mergedInit['headers'] = headers;
+        }
+        requestInit = mergedInit as RequestPonyfillInit;
+      } else {
+        bodyInit = options.body || null;
+        requestInit = options;
+      }
     }
 
     super(bodyInit, requestInit);

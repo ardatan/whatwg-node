@@ -50,6 +50,32 @@ export class PonyfillHeaders implements Headers {
     this.ownsHeadersInit = true;
   }
 
+  /**
+   * Detaches these headers from a record or sequence that the caller can still change.
+   * @internal
+   */
+  _snapshotHeadersInit() {
+    const headersInit = this.headersInit;
+    if (this._map || headersInit == null || this.ownsHeadersInit) {
+      return;
+    }
+    if (Array.isArray(headersInit) || isHeadersLike(headersInit)) {
+      // The map holds copies of the names and values
+      this.getMap();
+      return;
+    }
+    const record = copyHeadersRecord(headersInit);
+    for (const key in record) {
+      const value: unknown = record[key];
+      // A `set-cookie` value can be an array
+      if (Array.isArray(value)) {
+        record[key] = [...value] as unknown as string;
+      }
+    }
+    this.headersInit = record;
+    this.ownsHeadersInit = true;
+  }
+
   // perf: we don't need to build `this.map` for Requests, as we can access the headers directly
   private _get(key: string) {
     const normalized = key.toLowerCase();
