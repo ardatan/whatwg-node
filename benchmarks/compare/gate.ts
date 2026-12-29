@@ -19,7 +19,8 @@ export interface Sample {
   cpu: number;
   /**
    * Minor page faults per request. Not used by the gate. Large bodies fault differently
-   * from process to process, and that moves the ratio between rounds.
+   * from process to process, and that moves the ratio between rounds. The 1 MB scenarios
+   * keep freed memory, so this should stay close to zero there.
    */
   faults?: number;
 }

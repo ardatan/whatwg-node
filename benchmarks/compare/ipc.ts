@@ -10,11 +10,11 @@ export class Child {
   private readonly exit: Promise<[code: number | null, signal: NodeJS.Signals | null]>;
   private readonly exited: Promise<never>;
 
-  constructor(module: URL, args: string[]) {
+  constructor(module: URL, args: string[], env: Record<string, string> = {}) {
     this.description = [basename(module.pathname), ...args].join(' ');
     this.process = fork(fileURLToPath(module), args, {
       execArgv: ['--no-warnings'],
-      env: { ...process.env, NODE_ENV: 'production' },
+      env: { ...process.env, NODE_ENV: 'production', ...env },
     });
     this.exit = once(this.process, 'exit') as typeof this.exit;
     this.exited = this.exit.then(([code, signal]) => {
