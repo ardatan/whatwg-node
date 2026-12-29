@@ -17,8 +17,9 @@ export function copyHeadersRecord(record: Record<string, string>): Record<string
 
 export class PonyfillHeaders implements Headers {
   private _map: Map<string, string> | undefined;
-  private objectNormalizedKeysOfHeadersInit: string[] = [];
-  private objectOriginalKeysOfHeadersInit: string[] = [];
+  // Created on the first lookup that has to search the record
+  private objectNormalizedKeysOfHeadersInit: string[] | undefined;
+  private objectOriginalKeysOfHeadersInit: string[] | undefined;
   private _setCookies?: string[] | undefined;
   private ownsHeadersInit = false;
   private sharesMap = false;
@@ -86,17 +87,19 @@ export class PonyfillHeaders implements Headers {
         return initValue;
       }
 
-      if (!this.objectNormalizedKeysOfHeadersInit.length) {
-        Object.keys(this.headersInit).forEach(k => {
-          this.objectOriginalKeysOfHeadersInit.push(k);
-          this.objectNormalizedKeysOfHeadersInit.push(k.toLowerCase());
-        });
+      let normalizedKeys = this.objectNormalizedKeysOfHeadersInit;
+      let originalKeys = this.objectOriginalKeysOfHeadersInit;
+      if (!normalizedKeys?.length || !originalKeys) {
+        originalKeys = this.objectOriginalKeysOfHeadersInit = Object.keys(this.headersInit);
+        normalizedKeys = this.objectNormalizedKeysOfHeadersInit = originalKeys.map(k =>
+          k.toLowerCase(),
+        );
       }
-      const index = this.objectNormalizedKeysOfHeadersInit.indexOf(normalized);
+      const index = normalizedKeys.indexOf(normalized);
       if (index === -1) {
         return null;
       }
-      const originalKey = this.objectOriginalKeysOfHeadersInit[index];
+      const originalKey = originalKeys[index];
       return this.headersInit[originalKey];
     }
   }

@@ -55,20 +55,89 @@ export class PonyfillBody<TJSON = any> implements Body {
 
   constructor(
     private bodyInit: BodyPonyfillInit | null,
-    private options: PonyfillBodyOptions = {},
+    private options: PonyfillBodyOptions = NO_OPTIONS,
   ) {
-    const { bodyFactory, contentType, contentLength, bodyType, buffer } = processBodyInit(bodyInit);
-    this._bodyFactory = bodyFactory;
-    this.contentType = contentType;
-    this.contentLength = contentLength;
-    this.bodyType = bodyType;
-    this._buffer = buffer;
     this._signal = options.signal;
+    // Fill the fields directly, so a body needs no intermediate object
+    if (bodyInit == null) {
+      return;
+    }
+    if (typeof bodyInit === 'string') {
+      this.bodyType = BodyInitType.String;
+      this.contentType = 'text/plain;charset=UTF-8';
+      this.contentLength = Buffer.byteLength(bodyInit);
+      return;
+    }
+    if (Buffer.isBuffer(bodyInit)) {
+      this.bodyType = BodyInitType.Buffer;
+      this.contentLength = bodyInit.length;
+      this._buffer = bodyInit as Buffer<ArrayBuffer>;
+      return;
+    }
+    if (isArrayBufferView(bodyInit)) {
+      this.bodyType = BodyInitType.Buffer;
+      this.contentLength = bodyInit.byteLength;
+      this._buffer = Buffer.from(bodyInit.buffer, bodyInit.byteOffset, bodyInit.byteLength);
+      return;
+    }
+    if (bodyInit instanceof PonyfillReadableStream && bodyInit.readable != null) {
+      this.bodyType = BodyInitType.ReadableStream;
+      return;
+    }
+    // A Blob comes first, and a Readable is never an ArrayBuffer
+    if (bodyInit instanceof Readable && !isBlob(bodyInit)) {
+      this.bodyType = BodyInitType.Readable;
+      return;
+    }
+    this.initOtherBody(bodyInit);
+  }
+
+  private initOtherBody(bodyInit: BodyPonyfillInit) {
+    if (isBlob(bodyInit)) {
+      const blob = bodyInit as PonyfillBlob;
+      this.bodyType = BodyInitType.Blob;
+      this.contentType = bodyInit.type;
+      this.contentLength = bodyInit.size;
+      this._bodyFactory = () => blob.stream();
+      return;
+    }
+    if (bodyInit instanceof ArrayBuffer) {
+      this.bodyType = BodyInitType.Buffer;
+      this.contentLength = bodyInit.byteLength;
+      this._buffer = Buffer.from(bodyInit, undefined, bodyInit.byteLength);
+      return;
+    }
+    if (isURLSearchParams(bodyInit)) {
+      this.bodyType = BodyInitType.String;
+      this.contentType = 'application/x-www-form-urlencoded;charset=UTF-8';
+      this._bodyFactory = () =>
+        new PonyfillReadableStream<Uint8Array>(Readable.from(bodyInit.toString()));
+      return;
+    }
+    if (isFormData(bodyInit)) {
+      // It always has the same length, so a FormData body keeps its size when it is sent again
+      const boundary = randomUUID();
+      this.bodyType = BodyInitType.FormData;
+      this.contentType = `multipart/form-data; boundary=${boundary}`;
+      this._bodyFactory = () => getStreamFromFormData(bodyInit, boundary);
+      return;
+    }
+    if (isReadableStream(bodyInit)) {
+      this._bodyFactory = () => new PonyfillReadableStream(bodyInit);
+      return;
+    }
+    if ((bodyInit as any)[Symbol.iterator] || (bodyInit as any)[Symbol.asyncIterator]) {
+      this.bodyType = BodyInitType.AsyncIterable;
+      this._bodyFactory = () =>
+        new PonyfillReadableStream(Readable.from(bodyInit as AsyncIterable<Uint8Array>));
+      return;
+    }
+    throw new Error('Unknown body type');
   }
 
   private bodyType?: BodyInitType | undefined;
 
-  private _bodyFactory: () => PonyfillReadableStream<Uint8Array> | null = () => null;
+  private _bodyFactory: (() => PonyfillReadableStream<Uint8Array> | null) | undefined;
   private _generatedBody: PonyfillReadableStream<Uint8Array> | null = null;
   private _bodyProxy: PonyfillReadableStream<Uint8Array<ArrayBuffer>> | null = null;
   private _bodyProxyReadable: Readable | null = null;
@@ -82,11 +151,28 @@ export class PonyfillBody<TJSON = any> implements Body {
     if (this._generatedBody) {
       return this._generatedBody;
     }
-    const body = this._bodyFactory();
+    const body = this._bodyFactory ? this._bodyFactory() : this.createBody();
 
     this._generatedBody = body;
 
     return body;
+  }
+
+  private createBody(): PonyfillReadableStream<Uint8Array> | null {
+    switch (this.bodyType) {
+      case BodyInitType.String:
+        return new PonyfillReadableStream<Uint8Array>(
+          Readable.from(Buffer.from(this.bodyInit as string, 'utf-8')),
+        );
+      case BodyInitType.Buffer:
+        return new PonyfillReadableStream<Uint8Array>(Readable.from(this._buffer!));
+      case BodyInitType.ReadableStream:
+        return this.bodyInit as PonyfillReadableStream<Uint8Array>;
+      case BodyInitType.Readable:
+        return new PonyfillReadableStream<Uint8Array>(this.bodyInit as Readable);
+      default:
+        return null;
+    }
   }
 
   protected handleContentLengthHeader(this: PonyfillBody & { headers: Headers }, forceSet = false) {
@@ -489,158 +575,7 @@ export class PonyfillBody<TJSON = any> implements Body {
   }
 }
 
-function processBodyInit(bodyInit: BodyPonyfillInit | null): {
-  bodyType?: BodyInitType;
-  contentType: string | null;
-  contentLength: number | null;
-  buffer?: Buffer<ArrayBuffer>;
-  bodyFactory(): PonyfillReadableStream<Uint8Array> | null;
-} {
-  if (bodyInit == null) {
-    return {
-      bodyFactory: () => null,
-      contentType: null,
-      contentLength: null,
-    };
-  }
-  if (typeof bodyInit === 'string') {
-    const contentLength = Buffer.byteLength(bodyInit);
-    return {
-      bodyType: BodyInitType.String,
-      contentType: 'text/plain;charset=UTF-8',
-      contentLength,
-      bodyFactory() {
-        const readable = Readable.from(
-          Buffer.from(bodyInit, 'utf-8'), // Convert string to Buffer
-        );
-        return new PonyfillReadableStream<Uint8Array>(readable);
-      },
-    };
-  }
-  if (Buffer.isBuffer(bodyInit)) {
-    const buffer: Buffer = bodyInit;
-    return {
-      bodyType: BodyInitType.Buffer,
-      contentType: null,
-      contentLength: bodyInit.length,
-      buffer: bodyInit as Buffer<ArrayBuffer>,
-      bodyFactory() {
-        const readable = Readable.from(buffer);
-        const body = new PonyfillReadableStream<Uint8Array>(readable);
-        return body;
-      },
-    };
-  }
-  if (isArrayBufferView(bodyInit)) {
-    const buffer = Buffer.from(bodyInit.buffer, bodyInit.byteOffset, bodyInit.byteLength);
-    return {
-      bodyType: BodyInitType.Buffer,
-      contentLength: bodyInit.byteLength,
-      contentType: null,
-      buffer,
-      bodyFactory() {
-        const readable = Readable.from(buffer);
-        const body = new PonyfillReadableStream<Uint8Array>(readable);
-        return body;
-      },
-    };
-  }
-  if (bodyInit instanceof PonyfillReadableStream && bodyInit.readable != null) {
-    const readableStream: PonyfillReadableStream<Uint8Array> = bodyInit;
-    return {
-      bodyType: BodyInitType.ReadableStream,
-      bodyFactory: () => readableStream,
-      contentType: null,
-      contentLength: null,
-    };
-  }
-  if (isBlob(bodyInit)) {
-    const blob = bodyInit as PonyfillBlob;
-    return {
-      bodyType: BodyInitType.Blob,
-      contentType: bodyInit.type,
-      contentLength: bodyInit.size,
-      bodyFactory() {
-        return blob.stream();
-      },
-    };
-  }
-  if (bodyInit instanceof ArrayBuffer) {
-    const contentLength = bodyInit.byteLength;
-    const buffer = Buffer.from(bodyInit, undefined, bodyInit.byteLength);
-    return {
-      bodyType: BodyInitType.Buffer,
-      contentType: null,
-      contentLength,
-      buffer,
-      bodyFactory() {
-        const readable = Readable.from(buffer);
-        const body = new PonyfillReadableStream<Uint8Array>(readable);
-        return body;
-      },
-    };
-  }
-  if (bodyInit instanceof Readable) {
-    return {
-      bodyType: BodyInitType.Readable,
-      contentType: null,
-      contentLength: null,
-      bodyFactory() {
-        const body = new PonyfillReadableStream<Uint8Array>(bodyInit);
-        return body;
-      },
-    };
-  }
-  if (isURLSearchParams(bodyInit)) {
-    const contentType = 'application/x-www-form-urlencoded;charset=UTF-8';
-    return {
-      bodyType: BodyInitType.String,
-      contentType,
-      contentLength: null,
-      bodyFactory() {
-        const body = new PonyfillReadableStream<Uint8Array>(Readable.from(bodyInit.toString()));
-        return body;
-      },
-    };
-  }
-  if (isFormData(bodyInit)) {
-    // It always has the same length, so a FormData body keeps its size when it is sent again
-    const boundary = randomUUID();
-    const contentType = `multipart/form-data; boundary=${boundary}`;
-    return {
-      bodyType: BodyInitType.FormData,
-      contentType,
-      contentLength: null,
-      bodyFactory() {
-        return getStreamFromFormData(bodyInit, boundary);
-      },
-    };
-  }
-
-  if (isReadableStream(bodyInit)) {
-    return {
-      contentType: null,
-      contentLength: null,
-      bodyFactory() {
-        return new PonyfillReadableStream(bodyInit);
-      },
-    };
-  }
-
-  if ((bodyInit as any)[Symbol.iterator] || (bodyInit as any)[Symbol.asyncIterator]) {
-    return {
-      contentType: null,
-      contentLength: null,
-      bodyType: BodyInitType.AsyncIterable,
-      bodyFactory() {
-        const readable = Readable.from(bodyInit);
-        return new PonyfillReadableStream(readable);
-      },
-    };
-  }
-
-  throw new Error('Unknown body type');
-}
+const NO_OPTIONS: PonyfillBodyOptions = {};
 
 function isMultipartFormData(contentType: string | null): boolean {
   return contentType?.split(';', 1)[0].trim().toLowerCase() === 'multipart/form-data';

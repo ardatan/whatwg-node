@@ -17,6 +17,9 @@ export type ResponsePonyfilInit = PonyfillBodyOptions &
 
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 
+/** Marks a response made by `Response.json` without an init. Compared by identity. */
+const JSON_RESPONSE_INIT: ResponsePonyfilInit = Object.freeze({});
+
 /** New headers with the JSON headers added, so the given init stays unchanged. */
 function withJsonHeaders(
   headersInit: PonyfillHeadersInit | undefined,
@@ -67,6 +70,10 @@ export class PonyfillResponse<TJSON = any> extends PonyfillBody<TJSON> implement
 
   constructor(body?: BodyPonyfillInit | null | undefined, init?: ResponsePonyfilInit) {
     super(body || null, init);
+    if (init === JSON_RESPONSE_INIT) {
+      // The default headers below then carry the JSON type and the length that is already known
+      this.contentType = JSON_CONTENT_TYPE;
+    }
     const headersInit = init?.headers;
     if (headersInit == null && this.contentType && this.contentLength) {
       // A record of default headers, which `@whatwg-node/server` writes with a single `writeHead`
@@ -134,6 +141,9 @@ export class PonyfillResponse<TJSON = any> extends PonyfillBody<TJSON> implement
 
   static json<T = any>(data: T, init?: ResponsePonyfilInit) {
     const bodyInit = JSON.stringify(data);
+    if (!init && bodyInit != null) {
+      return new PonyfillResponse<T>(bodyInit, JSON_RESPONSE_INIT);
+    }
     const contentLength = Buffer.byteLength(bodyInit).toString();
     if (!init) {
       return new PonyfillResponse<T>(bodyInit, {
