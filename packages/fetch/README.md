@@ -43,6 +43,56 @@ way.
   fetch doesn't support `file:` protocol. `@whatwg-node/fetch` allows you to support it in platform
   agnostic way.
 
+### Opt-in `undici` transport in Node.js
+
+On Node.js, requests go through `node:http` and `node:https` by default. You can opt in to
+[`undici`](https://www.npmjs.com/package/undici) as the transport instead. The ponyfill keeps its
+own `Request`, `Response` and streams and only uses undici's low-level `dispatch` API. This path
+also supports HTTP/2.
+
+Install `undici` 7 or later in your application:
+
+```bash
+npm install undici
+```
+
+Then enable the transport with an environment variable:
+
+```bash
+WHATWG_NODE_ENABLE_UNDICI=1 node app.js
+```
+
+Or enable it from code:
+
+```ts
+;(globalThis as Record<symbol, unknown>)[Symbol.for('whatwg-node.enable-undici')] = true
+```
+
+The undici transport sends `http:` requests through `HTTP_PROXY` and `https:` requests through
+`HTTPS_PROXY`, and skips hosts listed in `NO_PROXY`. A `proxyEnv` set on the global agent of
+`node:http` or `node:https` takes precedence for that protocol. Connection options of those global
+agents, such as `ca`, `crl`, `servername` or `lookup`, are applied as well. They apply to the
+connection to the target. As in Node.js, the connection to a proxy server uses the default settings.
+
+On Node.js 24 and later, the undici bundled with Node.js is used when no `undici` 7 or later is
+installed. If the global dispatcher of Node's `fetch` is a plain `Agent`, a separate `Agent` is
+created with the same options as above. Proxy settings are then applied by this package, which only
+supports `http:` and `https:` proxies. If the global dispatcher is anything else, for example the
+proxy agent that `NODE_USE_ENV_PROXY` installs or a dispatcher set by the application, that shared
+dispatcher is reused as it is. Its own proxy, TLS and timeout settings then apply, and it is never
+closed by this package. A replacement set with `setGlobalDispatcher` is picked up by the next
+request. When the global agent of `node:http` or `node:https` has connection options such as `crl`,
+requests for that protocol go through `node:http` instead, so those options still apply.
+
+`node:http` is still used when no `undici` 7 or later is installed and Node.js provides no
+compatible bundled dispatcher, such as before Node.js 24 or when the global dispatcher comes from
+`undici` 6. It is also used when a request has its own `agent` or an `Expect` header, when a raw
+header array of a custom serializer contains a header undici rejects, and when the global agent of
+`node:http` or `node:https` is a custom one.
+
+This option has no effect where `@whatwg-node/fetch` returns the native `fetch`: on Bun and Deno, in
+Next.js, and with `createFetch({ skipPonyfill: true })`.
+
 ### Handling file uploads with Fetch API
 
 ```ts

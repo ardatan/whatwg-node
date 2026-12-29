@@ -10,14 +10,29 @@ import {
 } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
+import { disableUndiciTransport, enableUndiciTransport } from '../../server/test/test-fetch';
 import { fetchPonyfill } from '../src/fetch';
 import { forwardReadable } from '../src/utils';
 
 const describeIf = (condition: boolean) => (condition ? describe : describe.skip);
 
 // These depend on how the http client of Node reports aborts and reuses sockets.
-describeIf(!globalThis.Bun && !globalThis.Deno)('Response body of an HTTP request', () => {
+const describeOnNode = describeIf(!globalThis.Bun && !globalThis.Deno);
+describeOnNode('Response body of an HTTP request', () => responseBodyTests(false));
+describeOnNode('Response body of an HTTP request (undici)', () => responseBodyTests(true));
+
+function responseBodyTests(undici: boolean) {
+  beforeAll(() => {
+    if (undici) {
+      enableUndiciTransport();
+    }
+  });
+  afterAll(async () => {
+    if (undici) {
+      await disableUndiciTransport();
+    }
+  });
   let server: Server | undefined;
   let agent: Agent | undefined;
   afterEach(async () => {
@@ -189,14 +204,20 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('Response body of an HTTP reques
     const url = await serve((_req, res) => res.end('x'.repeat(60_000)));
     server!.on('connection', () => connections++);
     // With one socket, the next request waits forever if the previous one is not released.
-    agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    if (!undici) {
+      agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    }
     for (let i = 0; i < 5; i++) {
-      const response = await fetchPonyfill(url, { agent });
+      const response = await fetchPonyfill(url, agent ? { agent } : {});
+      if (undici) {
+        // undici chooses its own pool size, so give the body a moment to finish.
+        await setTimeout(20);
+      }
       expect(access ? response.body : response).not.toBeNull();
     }
     expect(connections).toBe(1);
   });
-});
+}
 
 describe('forwardReadable', () => {
   it('stops the source while nobody reads, and resumes it for the reader', async () => {

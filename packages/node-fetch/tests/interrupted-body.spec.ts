@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createGzip } from 'node:zlib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { disableUndiciTransport, enableUndiciTransport } from '../../server/test/test-fetch.js';
 import { fetchPonyfill } from '../src/fetch.js';
 import { PonyfillResponse } from '../src/Response.js';
 
@@ -51,7 +52,13 @@ async function settle(promise: Promise<unknown>) {
 
 const fetch = fetchPonyfill as unknown as typeof globalThis.fetch;
 
-describe('Interrupted response body', () => {
+describe('Interrupted response body', () => interruptedBodyTests(false));
+(globalThis.Bun || globalThis.Deno ? describe.skip : describe)(
+  'Interrupted response body (undici)',
+  () => interruptedBodyTests(true),
+);
+
+function interruptedBodyTests(undici: boolean) {
   let server: Server;
   let origin: string;
   let dropConnection: () => void;
@@ -59,6 +66,9 @@ describe('Interrupted response body', () => {
   const onProcessError = (error: unknown) => processErrors.push(error);
 
   beforeAll(async () => {
+    if (undici) {
+      enableUndiciTransport();
+    }
     server = createServer((req, res) => {
       dropConnection = () => res.destroy();
       const headers = { 'content-type': 'multipart/form-data; boundary=b' };
@@ -95,6 +105,9 @@ describe('Interrupted response body', () => {
     origin = `http://localhost:${(server.address() as AddressInfo).port}`;
   });
   afterAll(async () => {
+    if (undici) {
+      await disableUndiciTransport();
+    }
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   });
@@ -228,4 +241,4 @@ describe('Interrupted response body', () => {
     await sleep(10);
     await expect(res.text()).rejects.toBe(error);
   });
-});
+}

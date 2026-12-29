@@ -2,6 +2,8 @@ import { Buffer } from 'node:buffer';
 import { createReadStream, promises as fsPromises } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { fetchNodeHttp } from './fetchNodeHttp.js';
+import { fetchUndici, hasCustomGlobalAgent } from './fetchUndici.js';
+import { getUndici, isUndiciTransportEnabled } from './getUndici.js';
 import { PonyfillRequest, RequestPonyfillInit } from './Request.js';
 import { PonyfillResponse } from './Response.js';
 import { PonyfillURL } from './URL.js';
@@ -103,6 +105,17 @@ export function fetchPonyfill<TResponseJSON = any, TRequestJSON = any>(
   if (fetchRequest.url.startsWith('blob:')) {
     const response = getResponseForBlob(fetchRequest.url);
     return fakePromise(response);
+  }
+  if (fetchRequest.agent == null && isUndiciTransportEnabled()) {
+    const undici = getUndici();
+    const protocol = fetchRequest.parsedUrl.protocol;
+    if (
+      undici &&
+      (protocol === 'http:' || protocol === 'https:') &&
+      !hasCustomGlobalAgent(protocol)
+    ) {
+      return fetchUndici(undici, fetchRequest);
+    }
   }
   return fetchNodeHttp(fetchRequest);
 }

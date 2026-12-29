@@ -22,8 +22,8 @@ import {
 } from './utils.js';
 
 // https://fetch.spec.whatwg.org/#http-redirect-fetch step 7
-const MAX_REDIRECTS = 20;
-const redirectCounts = new WeakMap<PonyfillRequest, number>();
+export const MAX_REDIRECTS = 20;
+export const redirectCounts = new WeakMap<PonyfillRequest, number>();
 
 // https://fetch.spec.whatwg.org/#cors-non-wildcard-request-header-name
 // Cookie, Cookie2, and Host are forbidden request headers. Undici removes them
@@ -91,7 +91,7 @@ function replayableRedirectBody(fetchRequest: PonyfillRequest): {
   throw new TypeError('Request body cannot be replayed across redirects');
 }
 
-function createRedirectRequest<TRequestJSON>(
+export function createRedirectRequest<TRequestJSON>(
   fetchRequest: PonyfillRequest<TRequestJSON>,
   redirectedUrl: URL,
   statusCode: number | undefined,
@@ -371,7 +371,8 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
         );
       } else if (fetchRequest['bodyType'] === 'String') {
         handleMaybePromise(
-          () => safeWrite(fetchRequest['bodyInit'] as string, nodeRequest),
+          // Also covers `URLSearchParams`
+          () => safeWrite(String(fetchRequest['bodyInit']), nodeRequest),
           () => endStream(nodeRequest),
           reject,
         );
