@@ -591,22 +591,64 @@ function endResponseWithBody(
 
 function sendAsyncIterable(serverResponse: NodeResponse, asyncIterable: AsyncIterable<Uint8Array>) {
   let closed = false;
+  let done = false;
+  let settle: (() => void) | undefined;
   const closeEventListener = () => {
+    if (closed) {
+      return;
+    }
     closed = true;
+    if (done) {
+      return;
+    }
+    // Let the source clean up. An async generator queues this behind a pending `next()`, so its
+    // cleanup only runs once that `next()` settles.
+    handleMaybePromise(
+      () => iterator.return?.(),
+      () => {},
+      () => {},
+    );
+    settle?.();
   };
   serverResponse.once('error', closeEventListener);
   serverResponse.once('close', closeEventListener);
 
   serverResponse.once('finish', () => {
+    // An HTTP/2 response also emits `finish` when its stream is reset before the body is done
+    if (!done) {
+      return;
+    }
     serverResponse.removeListener('close', closeEventListener);
     serverResponse.removeListener('error', closeEventListener);
   });
   const iterator = asyncIterable[Symbol.asyncIterator]();
-  return pumpToWritable(
+  const pumped$ = pumpToWritable(
     () => iterator.next(),
     serverResponse,
     () => closed,
+    closeEventListener,
   );
+  if (!isPromise(pumped$)) {
+    done = true;
+    return;
+  }
+  // `next()` may never resolve, so settle once the response closes
+  return new Promise<void>((resolve, reject) => {
+    if (closed) {
+      resolve();
+    }
+    settle = resolve;
+    pumped$.then(
+      () => {
+        done = true;
+        resolve();
+      },
+      err => {
+        done = true;
+        reject(err);
+      },
+    );
+  });
 }
 
 interface PumpSourceResult<T> {
@@ -622,10 +664,10 @@ function endDest(dest: Writable) {
 }
 
 function pumpToWritable<
-  TDest extends Writable,
+  TDest extends NodeResponse,
   TValue extends Parameters<Writable['write']>[0],
   TSource extends PumpSource<TValue>,
->(source: TSource, dest: TDest, isClosed?: () => boolean) {
+>(source: TSource, dest: TDest, isClosed?: () => boolean, onClosed?: () => void) {
   const pump = (): MaybePromise<void> =>
     handleMaybePromise(source, sourceResult => {
       if (isClosed?.() || sourceResult.done) {
@@ -633,19 +675,48 @@ function pumpToWritable<
       }
       return handleMaybePromise(
         () => safeWrite(sourceResult.value, dest),
-        () => (isClosed?.() ? endDest(dest) : pump()),
+        closed => {
+          if (closed) {
+            onClosed?.();
+            return endDest(dest);
+          }
+          return isClosed?.() ? endDest(dest) : pump();
+        },
       );
     });
   return pump();
 }
 
-function safeWrite<TWritable extends Writable>(
-  chunk: Parameters<TWritable['write']>[0],
-  destination: TWritable,
-) {
-  const result = destination.write(chunk);
+/** An HTTP/2 response has no `destroyed` of its own, so its stream is checked. */
+function isResponseClosed(response: NodeResponse) {
+  return response.destroyed ?? (response as Http2ServerResponse).stream?.destroyed;
+}
+
+/**
+ * Write a chunk. When the response is full, wait until it drains and resolve with `false`, or
+ * resolve with `true` when the response closes first, because `drain` never comes then.
+ */
+function safeWrite(
+  chunk: Parameters<Writable['write']>[0],
+  destination: NodeResponse,
+): Promise<boolean> | true | undefined {
+  const result = (destination as Writable).write(chunk);
   if (!result) {
-    return new Promise(resolve => destination.once('drain', resolve));
+    if (isResponseClosed(destination)) {
+      return true;
+    }
+    return new Promise(resolve => {
+      const onDrain = () => {
+        destination.removeListener('close', onClose);
+        resolve(false);
+      };
+      const onClose = () => {
+        destination.removeListener('drain', onDrain);
+        resolve(true);
+      };
+      destination.once('drain', onDrain);
+      destination.once('close', onClose);
+    });
   }
 }
 
@@ -822,8 +893,18 @@ function sendReadableStream(
     // Ignore cancel() failures (e.g. stream already closed/errored)
     reader.cancel(err).catch(() => {});
   });
+  const cancelOnClose = () => {
+    // Ignore cancel() failures (e.g. stream already closed/errored)
+    reader
+      .cancel((nodeRequest as IncomingMessage | undefined)?.errored ?? undefined)
+      .catch(() => {});
+  };
+  // An HTTP/2 request does not emit `error` when its stream is reset. Cancelling ends a pending read.
+  if (serverResponse.destroyed === undefined) {
+    serverResponse.once('close', cancelOnClose);
+  }
   return handleMaybePromise(
-    () => pumpToWritable(() => reader.read(), serverResponse),
+    () => pumpToWritable(() => reader.read(), serverResponse, undefined, cancelOnClose),
     () => {},
     err => {
       // Body aborted/errored: destroy Node response so the client socket closes (RST)
