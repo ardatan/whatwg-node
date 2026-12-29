@@ -10,3 +10,5 @@ when the server uses the `Request` of `@whatwg-node/node-fetch`. Subclasses of i
 `headers` of a `Request` from `@whatwg-node/node-fetch` is now an accessor, as it is on the native
 `Request`, so spreading a request no longer copies it. `contentType` and `contentLength` are
 accessors too, so that reading them still gives the values from the headers.
+
+The abort signal of an HTTP/2 request now aborts when the stream is reset.

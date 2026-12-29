@@ -121,6 +121,26 @@ type CreateNodeRequest = (
   nodeResponse: NodeResponse | undefined,
 ) => Request;
 
+/** An HTTP/2 response also emits `finish` when its stream is reset. */
+function isHttp2ResponseComplete(nodeResponse: Http2ServerResponse) {
+  return nodeResponse.writableEnded && nodeResponse.writableFinished;
+}
+
+function watchHttp2Response(nodeResponse: Http2ServerResponse, closeEventListener: () => void) {
+  if (nodeResponse.stream.destroyed) {
+    if (!isHttp2ResponseComplete(nodeResponse)) {
+      closeEventListener();
+    }
+    return;
+  }
+  nodeResponse.once('error', closeEventListener);
+  nodeResponse.once('close', () => {
+    if (!isHttp2ResponseComplete(nodeResponse)) {
+      closeEventListener();
+    }
+  });
+}
+
 function createNodeRequestSignal(
   controller: AbortController,
   nodeRequest: NodeRequest,
@@ -128,12 +148,22 @@ function createNodeRequestSignal(
 ): AbortSignal {
   if (nodeResponse?.once) {
     const rawRequest = nodeRequest.raw || nodeRequest.req || nodeRequest;
+    const http2Response =
+      nodeResponse.destroyed === undefined && (nodeResponse as Http2ServerResponse).stream
+        ? (nodeResponse as Http2ServerResponse)
+        : undefined;
     const closeEventListener = () => {
       if (!controller.signal.aborted) {
         Object.defineProperty(rawRequest, 'aborted', { value: true });
-        controller.abort(nodeResponse.errored ?? undefined);
+        controller.abort(
+          (http2Response ? http2Response.stream.errored : nodeResponse.errored) ?? undefined,
+        );
       }
     };
+    if (http2Response) {
+      watchHttp2Response(http2Response, closeEventListener);
+      return controller.signal;
+    }
     // The signal can be read after the response ended or the client left
     if (nodeResponse.errored) {
       closeEventListener();
@@ -211,30 +241,17 @@ export function normalizeNodeRequest(
   }
 
   const normalizedHeaders = normalizeNodeHeaders(nodeRequest);
-  const controller = __useCustomAbortCtrl
-    ? createCustomAbortControllerSignal()
-    : new AbortController();
-  if (nodeResponse?.once) {
-    const closeEventListener: EventListener = () => {
-      if (!controller.signal.aborted) {
-        Object.defineProperty(rawRequest, 'aborted', { value: true });
-        controller.abort(nodeResponse.errored ?? undefined);
-      }
-    };
-
-    nodeResponse.once('error', closeEventListener);
-    nodeResponse.once('close', closeEventListener);
-
-    nodeResponse.once('finish', () => {
-      nodeResponse.removeListener('close', closeEventListener);
-    });
-  }
+  const signal = createNodeRequestSignal(
+    __useCustomAbortCtrl ? createCustomAbortControllerSignal() : new AbortController(),
+    nodeRequest,
+    nodeResponse,
+  );
 
   if (nodeRequest.method === 'GET' || nodeRequest.method === 'HEAD') {
     return new fetchAPI.Request(fullUrl, {
       method: nodeRequest.method,
       headers: normalizedHeaders,
-      signal: controller.signal,
+      signal,
     });
   }
 
@@ -251,13 +268,13 @@ export function normalizeNodeRequest(
         method: nodeRequest.method || 'GET',
         headers: normalizedHeaders,
         body: maybeParsedBody,
-        signal: controller.signal,
+        signal,
       });
     }
     const request = new fetchAPI.Request(fullUrl, {
       method: nodeRequest.method || 'GET',
       headers: normalizedHeaders,
-      signal: controller.signal,
+      signal,
     });
     if (!request.headers.get('content-type')?.includes('json')) {
       request.headers.set('content-type', 'application/json; charset=utf-8');
@@ -295,7 +312,7 @@ export function normalizeNodeRequest(
     return new fetchAPI.Request(fullUrl, {
       method: nodeRequest.method,
       headers: normalizedHeaders,
-      signal: controller.signal,
+      signal,
       body: createNativeNodeRequestBodyStream(rawRequest as IncomingMessage, fetchAPI),
       // @ts-expect-error duplex is required for streamed bodies in some runtimes
       duplex: 'half',
@@ -306,7 +323,7 @@ export function normalizeNodeRequest(
   return new fetchAPI.Request(fullUrl, {
     method: nodeRequest.method,
     headers: normalizedHeaders,
-    signal: controller.signal,
+    signal,
     // @ts-expect-error - AsyncIterable is supported as body
     body: rawRequest,
     duplex: 'half',
