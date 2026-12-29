@@ -7,6 +7,7 @@ import {
 } from 'node:http2';
 import { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { createDeferredPromise } from '@whatwg-node/promise-helpers';
 import { runTestsForEachFetchImpl } from './test-fetch';
 
 const describeIf = (condition: boolean) => (condition ? describe : describe.skip);
@@ -25,7 +26,7 @@ describeIf(!globalThis.Deno)('http2', () => {
     }
   });
 
-  runTestsForEachFetchImpl((_, { createServerAdapter }) => {
+  runTestsForEachFetchImpl((_, { fetchAPI, createServerAdapter }) => {
     it('should support http2 and respond as expected', async () => {
       const handleRequest = jest.fn(async (request: Request) => {
         return Response.json(
@@ -112,5 +113,54 @@ describeIf(!globalThis.Deno)('http2', () => {
 
       await new Promise<void>(resolve => req.end(resolve));
     });
+
+    async function connect(adapter: any) {
+      server = createServer(adapter);
+      await new Promise<void>(resolve => server.listen(0, resolve));
+      client = connectHttp2(`http://localhost:${(server.address() as AddressInfo).port}`);
+      return client;
+    }
+
+    for (const readEarly of [true, false]) {
+      it(`aborts a signal read ${readEarly ? 'before' : 'after'} the stream is reset`, async () => {
+        const started$ = createDeferredPromise();
+        const aborted$ = createDeferredPromise<boolean>();
+        const session = await connect(
+          createServerAdapter(async (request, ctx: any) => {
+            const early = readEarly ? request.signal : undefined;
+            const closed$ = createDeferredPromise();
+            ctx.res.once('close', () => closed$.resolve());
+            started$.resolve();
+            await closed$.promise;
+            aborted$.resolve((early ?? request.signal).aborted);
+            return new fetchAPI.Response('late');
+          }),
+        );
+        const req = session.request({ [constantsHttp2.HTTP2_HEADER_PATH]: '/' });
+        req.on('error', () => {});
+        req.end();
+        await started$.promise;
+        req.close(constantsHttp2.NGHTTP2_CANCEL);
+        expect(await aborted$.promise).toBe(true);
+      });
+
+      it(`does not abort a signal read ${readEarly ? 'before' : 'after'} a complete response`, async () => {
+        const closed$ = createDeferredPromise<boolean>();
+        const session = await connect(
+          createServerAdapter((request, ctx: any) => {
+            const early = readEarly ? request.signal : undefined;
+            ctx.res.once('close', () => {
+              // After the listeners of the signal
+              setImmediate(() => closed$.resolve((early ?? request.signal).aborted));
+            });
+            return new fetchAPI.Response('ok');
+          }),
+        );
+        const req = session.request({ [constantsHttp2.HTTP2_HEADER_PATH]: '/' });
+        req.resume();
+        req.end();
+        expect(await closed$.promise).toBe(false);
+      });
+    }
   });
 });

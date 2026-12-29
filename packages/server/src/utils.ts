@@ -91,22 +91,7 @@ function isRequestBody(body: any): body is BodyInit {
   return false;
 }
 
-export function normalizeNodeRequest(
-  nodeRequest: NodeRequest,
-  fetchAPI: FetchAPI,
-  nodeResponse?: NodeResponse,
-  __useCustomAbortCtrl?: boolean,
-): Request {
-  const rawRequest = nodeRequest.raw || nodeRequest.req || nodeRequest;
-  let fullUrl = buildFullUrl(rawRequest);
-  if (nodeRequest.query) {
-    const url = new fetchAPI.URL(fullUrl);
-    for (const key in nodeRequest.query) {
-      url.searchParams.set(key, nodeRequest.query[key]);
-    }
-    fullUrl = url.toString();
-  }
-
+function normalizeNodeHeaders(nodeRequest: NodeRequest): Record<string, string> {
   let normalizedHeaders: Record<string, string> = nodeRequest.headers;
   if (nodeRequest.headers?.[':method']) {
     normalizedHeaders = {};
@@ -116,30 +101,157 @@ export function normalizeNodeRequest(
       }
     }
   }
-  const controller = __useCustomAbortCtrl
-    ? createCustomAbortControllerSignal()
-    : new AbortController();
+  return normalizedHeaders;
+}
+
+/** Only `@whatwg-node/node-fetch` has this factory, so other `Request` classes keep the eager path. */
+const kCreateNodeRequest = Symbol.for('@whatwg-node/node-fetch/createNodeRequest');
+
+interface NodeRequestHooks {
+  url(nodeRequest: NodeRequest): string;
+  headers(nodeRequest: NodeRequest): Record<string, string>;
+  signal(nodeRequest: NodeRequest, nodeResponse: NodeResponse | undefined): AbortSignal;
+}
+
+type CreateNodeRequest = (
+  method: string | undefined,
+  body: unknown,
+  hooks: NodeRequestHooks,
+  nodeRequest: NodeRequest,
+  nodeResponse: NodeResponse | undefined,
+) => Request;
+
+/** An HTTP/2 response also emits `finish` when its stream is reset. */
+function isHttp2ResponseComplete(nodeResponse: Http2ServerResponse) {
+  return nodeResponse.writableEnded && nodeResponse.writableFinished;
+}
+
+function watchHttp2Response(nodeResponse: Http2ServerResponse, closeEventListener: () => void) {
+  if (nodeResponse.stream.destroyed) {
+    if (!isHttp2ResponseComplete(nodeResponse)) {
+      closeEventListener();
+    }
+    return;
+  }
+  nodeResponse.once('error', closeEventListener);
+  nodeResponse.once('close', () => {
+    if (!isHttp2ResponseComplete(nodeResponse)) {
+      closeEventListener();
+    }
+  });
+}
+
+function createNodeRequestSignal(
+  controller: AbortController,
+  nodeRequest: NodeRequest,
+  nodeResponse: NodeResponse | undefined,
+): AbortSignal {
   if (nodeResponse?.once) {
-    const closeEventListener: EventListener = () => {
+    const rawRequest = nodeRequest.raw || nodeRequest.req || nodeRequest;
+    const http2Response =
+      nodeResponse.destroyed === undefined && (nodeResponse as Http2ServerResponse).stream
+        ? (nodeResponse as Http2ServerResponse)
+        : undefined;
+    const closeEventListener = () => {
       if (!controller.signal.aborted) {
         Object.defineProperty(rawRequest, 'aborted', { value: true });
-        controller.abort(nodeResponse.errored ?? undefined);
+        controller.abort(
+          (http2Response ? http2Response.stream.errored : nodeResponse.errored) ?? undefined,
+        );
       }
     };
-
-    nodeResponse.once('error', closeEventListener);
-    nodeResponse.once('close', closeEventListener);
-
-    nodeResponse.once('finish', () => {
-      nodeResponse.removeListener('close', closeEventListener);
-    });
+    if (http2Response) {
+      watchHttp2Response(http2Response, closeEventListener);
+      return controller.signal;
+    }
+    // The signal can be read after the response ended or the client left
+    if (nodeResponse.errored) {
+      closeEventListener();
+    } else if (nodeResponse.writableFinished) {
+      if (!nodeResponse.destroyed) {
+        nodeResponse.once('error', closeEventListener);
+      }
+    } else if (nodeResponse.destroyed) {
+      closeEventListener();
+    } else {
+      nodeResponse.once('error', closeEventListener);
+      nodeResponse.once('close', closeEventListener);
+      nodeResponse.once('finish', () => {
+        nodeResponse.removeListener('close', closeEventListener);
+      });
+    }
   }
+  return controller.signal;
+}
+
+function urlOfNodeRequest(nodeRequest: NodeRequest) {
+  return buildFullUrl(nodeRequest.raw || nodeRequest.req || nodeRequest);
+}
+
+const customAbortNodeRequestHooks: NodeRequestHooks = {
+  url: urlOfNodeRequest,
+  headers: normalizeNodeHeaders,
+  signal: (nodeRequest, nodeResponse) =>
+    createNodeRequestSignal(createCustomAbortControllerSignal(), nodeRequest, nodeResponse),
+};
+
+const nativeAbortNodeRequestHooks: NodeRequestHooks = {
+  url: urlOfNodeRequest,
+  headers: normalizeNodeHeaders,
+  signal: (nodeRequest, nodeResponse) =>
+    createNodeRequestSignal(new AbortController(), nodeRequest, nodeResponse),
+};
+
+let lastRequestClass: unknown;
+let lastCreateNodeRequest: CreateNodeRequest | undefined;
+
+export function normalizeNodeRequest(
+  nodeRequest: NodeRequest,
+  fetchAPI: FetchAPI,
+  nodeResponse?: NodeResponse,
+  __useCustomAbortCtrl?: boolean,
+): Request {
+  const rawRequest = nodeRequest.raw || nodeRequest.req || nodeRequest;
+  if (fetchAPI.Request !== lastRequestClass) {
+    lastRequestClass = fetchAPI.Request;
+    // A subclass inherits the factory, which would create an instance of its parent
+    lastCreateNodeRequest = Object.hasOwn(fetchAPI.Request, kCreateNodeRequest)
+      ? (fetchAPI.Request as any)[kCreateNodeRequest]
+      : undefined;
+  }
+  const createNodeRequest = lastCreateNodeRequest;
+  if (createNodeRequest !== undefined && !nodeRequest.query) {
+    const hooks = __useCustomAbortCtrl ? customAbortNodeRequestHooks : nativeAbortNodeRequestHooks;
+    const method = nodeRequest.method;
+    if (method === 'GET' || method === 'HEAD') {
+      return createNodeRequest(method, null, hooks, nodeRequest, nodeResponse);
+    }
+    const parsedBody = nodeRequest.body;
+    if (parsedBody == null || Object.keys(parsedBody).length === 0) {
+      return createNodeRequest(method, rawRequest, hooks, nodeRequest, nodeResponse);
+    }
+  }
+  let fullUrl = buildFullUrl(rawRequest);
+  if (nodeRequest.query) {
+    const url = new fetchAPI.URL(fullUrl);
+    for (const key in nodeRequest.query) {
+      url.searchParams.set(key, nodeRequest.query[key]);
+    }
+    fullUrl = url.toString();
+  }
+
+  const normalizedHeaders = normalizeNodeHeaders(nodeRequest);
+  const signal = createNodeRequestSignal(
+    __useCustomAbortCtrl ? createCustomAbortControllerSignal() : new AbortController(),
+    nodeRequest,
+    nodeResponse,
+  );
 
   if (nodeRequest.method === 'GET' || nodeRequest.method === 'HEAD') {
     return new fetchAPI.Request(fullUrl, {
       method: nodeRequest.method,
       headers: normalizedHeaders,
-      signal: controller.signal,
+      signal,
     });
   }
 
@@ -156,13 +268,13 @@ export function normalizeNodeRequest(
         method: nodeRequest.method || 'GET',
         headers: normalizedHeaders,
         body: maybeParsedBody,
-        signal: controller.signal,
+        signal,
       });
     }
     const request = new fetchAPI.Request(fullUrl, {
       method: nodeRequest.method || 'GET',
       headers: normalizedHeaders,
-      signal: controller.signal,
+      signal,
     });
     if (!request.headers.get('content-type')?.includes('json')) {
       request.headers.set('content-type', 'application/json; charset=utf-8');
@@ -200,7 +312,7 @@ export function normalizeNodeRequest(
     return new fetchAPI.Request(fullUrl, {
       method: nodeRequest.method,
       headers: normalizedHeaders,
-      signal: controller.signal,
+      signal,
       body: createNativeNodeRequestBodyStream(rawRequest as IncomingMessage, fetchAPI),
       // @ts-expect-error duplex is required for streamed bodies in some runtimes
       duplex: 'half',
@@ -211,7 +323,7 @@ export function normalizeNodeRequest(
   return new fetchAPI.Request(fullUrl, {
     method: nodeRequest.method,
     headers: normalizedHeaders,
-    signal: controller.signal,
+    signal,
     // @ts-expect-error - AsyncIterable is supported as body
     body: rawRequest,
     duplex: 'half',
