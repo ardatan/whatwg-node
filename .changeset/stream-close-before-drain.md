@@ -3,5 +3,5 @@
 ---
 
 Settle the promise of the request listener when the client disconnects while a native
-`ReadableStream` or async iterable response body waits for the response to drain. Before, it stayed
-pending.
+`ReadableStream` or async iterable response body is being sent. Before, it could stay pending. The
+source of such a body is now released.

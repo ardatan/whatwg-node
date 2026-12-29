@@ -591,8 +591,23 @@ function endResponseWithBody(
 
 function sendAsyncIterable(serverResponse: NodeResponse, asyncIterable: AsyncIterable<Uint8Array>) {
   let closed = false;
+  let done = false;
+  let settle: (() => void) | undefined;
   const closeEventListener = () => {
+    if (closed) {
+      return;
+    }
     closed = true;
+    if (done) {
+      return;
+    }
+    // Let the source clean up. An async generator runs this after a pending `next()`.
+    handleMaybePromise(
+      () => iterator.return?.(),
+      () => {},
+      () => {},
+    );
+    settle?.();
   };
   serverResponse.once('error', closeEventListener);
   serverResponse.once('close', closeEventListener);
@@ -602,11 +617,33 @@ function sendAsyncIterable(serverResponse: NodeResponse, asyncIterable: AsyncIte
     serverResponse.removeListener('error', closeEventListener);
   });
   const iterator = asyncIterable[Symbol.asyncIterator]();
-  return pumpToWritable(
+  const pumped$ = pumpToWritable(
     () => iterator.next(),
     serverResponse,
     () => closed,
+    closeEventListener,
   );
+  if (!isPromise(pumped$)) {
+    done = true;
+    return;
+  }
+  // `next()` may never resolve, so settle once the response closes
+  return new Promise<void>((resolve, reject) => {
+    if (closed) {
+      resolve();
+    }
+    settle = resolve;
+    pumped$.then(
+      () => {
+        done = true;
+        resolve();
+      },
+      err => {
+        done = true;
+        reject(err);
+      },
+    );
+  });
 }
 
 interface PumpSourceResult<T> {
@@ -851,19 +888,18 @@ function sendReadableStream(
     // Ignore cancel() failures (e.g. stream already closed/errored)
     reader.cancel(err).catch(() => {});
   });
+  const cancelOnClose = () => {
+    // Ignore cancel() failures (e.g. stream already closed/errored)
+    reader
+      .cancel((nodeRequest as IncomingMessage | undefined)?.errored ?? undefined)
+      .catch(() => {});
+  };
+  // An HTTP/2 request does not emit `error` when its stream is reset. Cancelling ends a pending read.
+  if (serverResponse.destroyed === undefined) {
+    serverResponse.once('close', cancelOnClose);
+  }
   return handleMaybePromise(
-    () =>
-      pumpToWritable(
-        () => reader.read(),
-        serverResponse,
-        undefined,
-        () => {
-          // Ignore cancel() failures (e.g. stream already closed/errored)
-          reader
-            .cancel((nodeRequest as IncomingMessage | undefined)?.errored ?? undefined)
-            .catch(() => {});
-        },
-      ),
+    () => pumpToWritable(() => reader.read(), serverResponse, undefined, cancelOnClose),
     () => {},
     err => {
       // Body aborted/errored: destroy Node response so the client socket closes (RST)
