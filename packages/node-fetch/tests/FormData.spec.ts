@@ -544,6 +544,47 @@ describe('Form Data', () => {
     ]);
   });
 
+  it('keeps interleaved form fields in input order', async () => {
+    const parsed = await new PonyfillRequest('http://a', {
+      method: 'POST',
+      body: 'a=1&b=2&a=3',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    }).formData();
+    expect([...parsed]).toEqual([
+      ['a', '1'],
+      ['b', '2'],
+      ['a', '3'],
+    ]);
+    expect([...parsed.entries()]).toEqual([...parsed]);
+    expect([...parsed.keys()]).toEqual(['a', 'b', 'a']);
+    expect([...parsed.values()]).toEqual(['1', '2', '3']);
+    expect(parsed.getAll('a')).toEqual(['1', '3']);
+
+    const serialized = await new PonyfillResponse(parsed).text();
+    expect([...serialized.matchAll(/name="(\w+)"/g)].map(match => match[1])).toEqual([
+      'a',
+      'b',
+      'a',
+    ]);
+  });
+
+  it('keeps the entry order when setting and deleting fields', () => {
+    const formData = new PonyfillFormData();
+    formData.append('a', '1');
+    formData.append('b', '2');
+    formData.append('a', '3');
+    formData.append('c', '4');
+    formData.set('a', '5');
+    formData.set('d', '6');
+    formData.delete('c');
+    expect([...formData]).toEqual([
+      ['a', '5'],
+      ['b', '2'],
+      ['d', '6'],
+    ]);
+    expect(formData.getAll('a')).toEqual(['5']);
+  });
+
   it('reads a URLSearchParams body as text', async () => {
     const res = new PonyfillResponse(new PonyfillURLSearchParams({ a: '1 2' }));
     expect(await res.text()).toBe('a=1+2');

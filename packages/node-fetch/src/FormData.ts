@@ -6,6 +6,8 @@ import { PonyfillReadableStream } from './ReadableStream.js';
 
 export class PonyfillFormData implements FormData {
   private map = new Map<string, FormDataEntryValue[]>();
+  // Entries in the order they were added, which iteration follows
+  private list: [string, FormDataEntryValue][] = [];
 
   append(name: string, value: string): void;
   append(name: string, value: PonyfillBlob, fileName?: string): void;
@@ -19,10 +21,13 @@ export class PonyfillFormData implements FormData {
       ? getNormalizedFile(name, value, fileName)
       : value;
     values.push(entry);
+    this.list.push([name, entry]);
   }
 
   delete(name: string): void {
-    this.map.delete(name);
+    if (this.map.delete(name)) {
+      this.list = this.list.filter(entry => entry[0] !== name);
+    }
   }
 
   get(name: string): FormDataEntryValue | null {
@@ -44,6 +49,23 @@ export class PonyfillFormData implements FormData {
     const entry: FormDataEntryValue = isBlob(value)
       ? getNormalizedFile(name, value, fileName)
       : value;
+    if (this.map.has(name)) {
+      // The first entry of this name is replaced in place and the others are removed
+      let replaced = false;
+      this.list = this.list.filter(item => {
+        if (item[0] !== name) {
+          return true;
+        }
+        if (replaced) {
+          return false;
+        }
+        item[1] = entry;
+        replaced = true;
+        return true;
+      });
+    } else {
+      this.list.push([name, entry]);
+    }
     this.map.set(name, [entry]);
   }
 
@@ -52,10 +74,9 @@ export class PonyfillFormData implements FormData {
   }
 
   *_entries(): FormDataIterator<[string, FormDataEntryValue]> {
-    for (const [key, values] of this.map) {
-      for (const value of values) {
-        yield [key, value];
-      }
+    for (let i = 0; i < this.list.length; i++) {
+      const [key, value] = this.list[i];
+      yield [key, value];
     }
   }
 
@@ -63,8 +84,10 @@ export class PonyfillFormData implements FormData {
     return new PonyfillIteratorObject(this._entries(), 'FormDataIterator');
   }
 
-  _keys(): IterableIterator<string> {
-    return this.map.keys();
+  *_keys(): IterableIterator<string> {
+    for (let i = 0; i < this.list.length; i++) {
+      yield this.list[i][0];
+    }
   }
 
   keys(): FormDataIterator<string> {
@@ -72,10 +95,8 @@ export class PonyfillFormData implements FormData {
   }
 
   *_values(): IterableIterator<FormDataEntryValue> {
-    for (const values of this.map.values()) {
-      for (const value of values) {
-        yield value;
-      }
+    for (let i = 0; i < this.list.length; i++) {
+      yield this.list[i][1];
     }
   }
 
