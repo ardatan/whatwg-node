@@ -64,6 +64,25 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('Buffered response bodies', () =
         });
       }
 
+      it('writes the default headers of a string with a single writeHead call', async () => {
+        const adapter = createServerAdapter(() => new fetchAPI.Response('Hello'));
+        const written: unknown[] = [];
+        const port = await listen((req, res) => {
+          const { writeHead } = res;
+          res.writeHead = function (this: typeof res, ...args: any[]) {
+            written.push(args[2]);
+            return (writeHead as any).apply(this, args);
+          } as any;
+          return adapter(req, res);
+        });
+        const response = await fetch(`http://localhost:${port}`);
+        expect(await response.text()).toBe('Hello');
+        expect(response.headers.get('content-type')).toBe('text/plain;charset=UTF-8');
+        expect(written).toEqual([
+          { 'content-type': 'text/plain;charset=UTF-8', 'content-length': '5' },
+        ]);
+      });
+
       it('sends no body for HEAD', async () => {
         const adapter = createServerAdapter(() => new fetchAPI.Response('Hello'));
         const response = await fetch(`http://localhost:${await listen(adapter)}`, {
