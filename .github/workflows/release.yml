@@ -4,15 +4,98 @@ on:
   push:
     branches:
       - master
+      - node-fetch-0.8.x
   pull_request:
     paths-ignore:
       - 'website/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Do not interrupt a legacy publish that is already running
+  cancel-in-progress: ${{ github.ref != 'refs/heads/node-fetch-0.8.x' }}
 
 jobs:
+  legacy:
+    permissions:
+      contents: write
+      id-token: write
+    if: github.event_name == 'push' && github.ref == 'refs/heads/node-fetch-0.8.x'
+    runs-on: ubuntu-latest
+    env:
+      PACKAGE_NAME: '@whatwg-node/node-fetch'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: Check version
+        id: version
+        run: |
+          version=$(node -p "require('./packages/node-fetch/package.json').version")
+          if [[ ! "$version" =~ ^0\.8\.[0-9]+$ ]]; then
+            echo "::error::Only 0.8.x versions can be published from this branch, got $version"
+            exit 1
+          fi
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            "https://registry.npmjs.org/@whatwg-node%2fnode-fetch/$version")
+          case "$status" in
+            200)
+              echo "$PACKAGE_NAME@$version is already published, skipping"
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Could not check $PACKAGE_NAME@$version on npm (HTTP $status)"
+              exit 1
+              ;;
+          esac
+
+      - name: Check git tag
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$PACKAGE_NAME@$VERSION" > /dev/null; then
+            echo "::error::Tag $PACKAGE_NAME@$VERSION already exists"
+            exit 1
+          fi
+
+      - name: Setup env
+        if: steps.version.outputs.publish == 'true'
+        uses: the-guild-org/shared-config/setup@v1
+        with:
+          node-version-file: .node-version
+
+      - name: Build
+        if: steps.version.outputs.publish == 'true'
+        run: npm run build
+
+      - name: Publish
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dist=./packages/node-fetch/dist
+          built=$(node -p "const p = require('$dist/package.json'); p.name + '@' + p.version")
+          if [[ "$built" != "$PACKAGE_NAME@$VERSION" ]]; then
+            echo "::error::Expected $PACKAGE_NAME@$VERSION in $dist, got $built"
+            exit 1
+          fi
+          npm publish "$dist" --tag legacy --provenance --access public
+
+      - name: Push git tag
+        if: steps.version.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="$PACKAGE_NAME@$VERSION"
+          git -c user.name='github-actions[bot]' \
+            -c user.email='github-actions[bot]@users.noreply.github.com' \
+            tag -a "$tag" -m "$tag"
+          git push origin "refs/tags/$tag"
+
   stable:
     permissions:
       contents: write
@@ -42,8 +125,9 @@ jobs:
       id-token: write
       pull-requests: write
     if:
-      ${{ github.event.pull_request.head.repo.fork != true && github.event.pull_request.title !=
-      'Upcoming Release Changes' }}
+      ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true &&
+      github.event.pull_request.title != 'Upcoming Release Changes' && github.base_ref !=
+      'node-fetch-0.8.x' }}
     uses: the-guild-org/shared-config/.github/workflows/release-snapshot.yml@v1
     with:
       npmTag: alpha
@@ -60,7 +144,8 @@ jobs:
       pull-requests: write
     if:
       ${{ github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.title == 'Upcoming Release Changes' }}
+      github.event.pull_request.title == 'Upcoming Release Changes' && github.base_ref !=
+      'node-fetch-0.8.x' }}
     uses: the-guild-org/shared-config/.github/workflows/release-snapshot.yml@v1
     with:
       npmTag: rc

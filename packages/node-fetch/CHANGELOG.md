@@ -1,5 +1,11 @@
 # @whatwg-node/node-fetch
 
+## 0.8.9
+
+### Patch Changes
+
+- Republish through CI with provenance. There are no code changes.
+
 ## 0.8.8
 
 ### Patch Changes
