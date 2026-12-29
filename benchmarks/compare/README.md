@@ -35,7 +35,14 @@ try something quickly, use `BENCH_ROUNDS`, `BENCH_SLICES`, `BENCH_SLICE_MS`, `BE
   in its next slice, and with the order of the other suites the pull request never gets such a
   slice.
 - `fetch` samples also record the minor page faults per request in `faults`. The gate does not use
-  them. For the 1 MB bodies they differ a lot between processes and move the ratio of a round.
+  them.
+- In the two 1 MB `fetch` scenarios, every contender runs with glibc settings that keep freed
+  memory. Otherwise glibc returns freed 64 KB chunks to the kernel, and the number of page faults
+  that follows differs from process to process. That moved the ratio of two equal builds by more
+  than 5% on some runners. The settings are the same for all contenders. They remove a cost that
+  `@whatwg-node/node-fetch` pays more often than `undici` and native fetch in the streamed scenario,
+  so that comparison shifts in our favor compared with the default allocator. Locally, the lead over
+  `undici` there went from about 9 to 14% to about 20 to 21%.
 - Slices with the same index are divided pairwise. The result is the median of the slices in a
   round, then the median of the rounds (8 for `fetch`, 9 for the others).
 - Every scenario checks the response, so a contender cannot win by doing less.

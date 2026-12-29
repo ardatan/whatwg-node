@@ -7,6 +7,8 @@ export interface FetchImplementation {
 export interface FetchScenario {
   name: string;
   concurrency: number;
+  /** Environment of every contender's process in this scenario. */
+  env?: Record<string, string>;
   run(api: FetchImplementation, origin: string): Promise<void>;
   /**
    * Check what the server receives. This runs once per process and not per request,
@@ -19,6 +21,17 @@ export const SMALL_JSON = JSON.stringify({ id: 1, name: 'Ada Lovelace', tags: ['
 export const LARGE_CHUNK = Buffer.alloc(64 * 1024, 'x');
 export const LARGE_CHUNKS = 16;
 const LARGE_SIZE = LARGE_CHUNK.length * LARGE_CHUNKS;
+
+/**
+ * glibc returns freed 64 KB chunks to the kernel, and the next chunks fault again. How often
+ * that happens differs from process to process, so two equal builds can differ by more than
+ * the noise margin. Keeping the memory removes those faults for every contender.
+ */
+const KEEP_FREED_MEMORY = {
+  MALLOC_TRIM_THRESHOLD_: String(1024 * 1024 * 1024),
+  MALLOC_MMAP_THRESHOLD_: String(1024 * 1024 * 1024),
+  MALLOC_TOP_PAD_: String(64 * 1024 * 1024),
+};
 
 const JSON_BODY = JSON.stringify({
   query: 'query Users($first: Int!) { users(first: $first) { id name email } }',
@@ -64,6 +77,7 @@ export const fetchScenarios: Record<string, FetchScenario> = {
   'get-large-buffered': {
     name: 'GET 1 MB, `arrayBuffer()`',
     concurrency: 4,
+    env: KEEP_FREED_MEMORY,
     async run({ fetch }, origin) {
       const res = await fetch(`${origin}/large`);
       assertOk(res);
@@ -73,6 +87,7 @@ export const fetchScenarios: Record<string, FetchScenario> = {
   'get-large-streamed': {
     name: 'GET 1 MB, streamed `body`',
     concurrency: 4,
+    env: KEEP_FREED_MEMORY,
     async run({ fetch }, origin) {
       const res = await fetch(`${origin}/large`);
       assertOk(res);
