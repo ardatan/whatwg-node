@@ -334,4 +334,42 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('Backpressure of a native stream
     await handled$;
     expect(cancel).toHaveBeenCalledTimes(1);
   });
+
+  it('is handled when an HTTP/2 stream is reset while an async iterable waits for its next chunk', async () => {
+    const next = createDeferredPromise<void>();
+    let released = false;
+    const body = {
+      async *[Symbol.asyncIterator]() {
+        try {
+          yield new Uint8Array([120]);
+          await next.promise;
+          yield new Uint8Array([120]);
+        } finally {
+          released = true;
+        }
+      },
+    };
+    const adapter = createServerAdapter(() => createIterableResponse(body), { fetchAPI });
+    const started = createDeferredPromise<{ handled$: Promise<void> }>();
+    const server = createHttp2Server((req, res) => {
+      started.resolve({
+        handled$: Promise.resolve(adapter(req, res) as unknown as Promise<void>),
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, resolve));
+    const client = connectHttp2(`http://localhost:${(server.address() as AddressInfo).port}`);
+    cleanups.push(() => {
+      client.destroy();
+      server.close();
+    });
+    const request = client.request({ ':path': '/' });
+    request.on('error', () => {});
+    const { handled$ } = await started.promise;
+    await new Promise(resolve => request.once('data', resolve));
+    request.close(constantsHttp2.NGHTTP2_CANCEL);
+    await handled$;
+    next.resolve();
+    await setTimeout(20);
+    expect(released).toBe(true);
+  });
 });

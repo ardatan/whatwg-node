@@ -601,7 +601,8 @@ function sendAsyncIterable(serverResponse: NodeResponse, asyncIterable: AsyncIte
     if (done) {
       return;
     }
-    // Let the source clean up. An async generator runs this after a pending `next()`.
+    // Let the source clean up. An async generator queues this behind a pending `next()`, so its
+    // cleanup only runs once that `next()` settles.
     handleMaybePromise(
       () => iterator.return?.(),
       () => {},
@@ -613,6 +614,10 @@ function sendAsyncIterable(serverResponse: NodeResponse, asyncIterable: AsyncIte
   serverResponse.once('close', closeEventListener);
 
   serverResponse.once('finish', () => {
+    // An HTTP/2 response also emits `finish` when its stream is reset before the body is done
+    if (!done) {
+      return;
+    }
     serverResponse.removeListener('close', closeEventListener);
     serverResponse.removeListener('error', closeEventListener);
   });
