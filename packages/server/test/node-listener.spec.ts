@@ -27,7 +27,11 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('Node request listener', () => {
 
   runTestsForEachFetchImpl((_, { fetchAPI, createServerAdapter }) => {
     it('stops listening for the end of the connection once the response is sent', async () => {
-      const adapter = createServerAdapter(() => new fetchAPI.Response('Hello'));
+      const adapter = createServerAdapter(req => {
+        // The ponyfill starts listening only once the signal is read
+        expect(req.signal.aborted).toBe(false);
+        return new fetchAPI.Response('Hello');
+      });
       const counts$ = createDeferredPromise<{ before: number; during: number; after: number }>();
       const url = await listen((req, res) => {
         const before = res.listenerCount('close');

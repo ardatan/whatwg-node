@@ -72,14 +72,14 @@ export class PonyfillResponse<TJSON = any> extends PonyfillBody<TJSON> implement
     super(body || null, init);
     if (init === JSON_RESPONSE_INIT) {
       // The default headers below then carry the JSON type and the length that is already known
-      this.contentType = JSON_CONTENT_TYPE;
+      this._contentType = JSON_CONTENT_TYPE;
     }
     const headersInit = init?.headers;
-    if (headersInit == null && this.contentType && this.contentLength) {
+    if (headersInit == null && this._contentType && this._contentLength) {
       // A record of default headers, which `@whatwg-node/server` writes with a single `writeHead`
       const headers = new PonyfillHeaders({
-        'content-type': this.contentType,
-        'content-length': this.contentLength.toString(),
+        'content-type': this._contentType,
+        'content-length': this._contentLength.toString(),
       });
       headers._markHeadersInitOwned();
       this.headers = headers;

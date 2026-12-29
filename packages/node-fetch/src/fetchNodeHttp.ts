@@ -196,6 +196,7 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
         }
       }
 
+      fetchRequest._loadDeferredSignal?.();
       let signal: AbortSignal | undefined;
 
       if (fetchRequest._signal == null) {

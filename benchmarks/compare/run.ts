@@ -63,12 +63,11 @@ async function createFetchSuite(): Promise<Suite> {
     slices: 30,
     noRepeats: true,
     async start({ id, root }, scenario) {
-      const child = new Child(new URL('./fetch/client.ts', import.meta.url), [
-        id,
-        scenario,
-        origin,
-        root ?? '',
-      ]);
+      const child = new Child(
+        new URL('./fetch/client.ts', import.meta.url),
+        [id, scenario, origin, root ?? ''],
+        fetchScenarios[scenario]!.env,
+      );
       await child.receive();
       return {
         child,

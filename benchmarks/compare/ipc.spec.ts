@@ -22,6 +22,13 @@ async function crash(child: Child) {
 const describeNode = process.versions['bun'] ? describe.skip : describe;
 
 describeNode('benchmark child process', () => {
+  it('passes the given environment to the child', async () => {
+    const child = new Child(fixture, [], { BENCH_TEST_ENV: 'set' });
+    await child.receive();
+    expect(await child.request<string>('env' as never)).toBe('set');
+    await child.stop();
+  });
+
   it('stops a running child without an error', async () => {
     const child = await start();
     await child.stop();
