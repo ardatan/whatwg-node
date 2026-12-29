@@ -265,8 +265,7 @@ function getRequestBody(fetchRequest: PonyfillRequest): string | Buffer | Readab
     return fetchRequest['_buffer'];
   }
   if (fetchRequest['bodyType'] === 'String') {
-    // Also covers `URLSearchParams`
-    return String(fetchRequest['bodyInit']);
+    return fetchRequest['bodyInit'] as string;
   }
   const body = fetchRequest.body;
   if (body == null) {

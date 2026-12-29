@@ -129,10 +129,12 @@ export class PonyfillBody<TJSON = any> implements Body {
       return;
     }
     if (isURLSearchParams(bodyInit)) {
+      // Serialize once, so that it is read and sent like any other string body
+      const text = bodyInit.toString();
+      this.bodyInit = text;
       this.bodyType = BodyInitType.String;
       this._contentType = 'application/x-www-form-urlencoded;charset=UTF-8';
-      this._bodyFactory = () =>
-        new PonyfillReadableStream<Uint8Array>(Readable.from(bodyInit.toString()));
+      this._contentLength = Buffer.byteLength(text);
       return;
     }
     if (isFormData(bodyInit)) {
@@ -423,6 +425,15 @@ export class PonyfillBody<TJSON = any> implements Body {
         addAbortSignal(this._signal, bb);
       }
 
+      // A file is ready only when its stream closes, which can be after later fields, so entries
+      // keep the slot of their part and are appended once every earlier part is ready
+      const entries: ((() => void) | undefined)[] = [];
+      let appended = 0;
+      const appendReadyEntries = () => {
+        while (appended < entries.length && entries[appended]) {
+          entries[appended++]!();
+        }
+      };
       let completed = false;
       const complete = (err: unknown) => {
         if (completed) return;
@@ -463,11 +474,15 @@ export class PonyfillBody<TJSON = any> implements Body {
             new Error(`Field value size exceeded: ${formDataLimits?.fieldSize} bytes`),
           );
         }
-        this._formData!.set(decodeParsedFormDataName(name, decodeMultipartNames), value);
+        entries.push(() =>
+          this._formData!.append(decodeParsedFormDataName(name, decodeMultipartNames), value),
+        );
+        appendReadyEntries();
       });
 
       bb.on('file', (name, fileStream, filename, _transferEncoding, mimeType) => {
         currFile = fileStream;
+        const index = entries.push(undefined) - 1;
         const chunks: BlobPart[] = [];
         fileStream.on('data', chunk => {
           chunks.push(chunk);
@@ -486,7 +501,9 @@ export class PonyfillBody<TJSON = any> implements Body {
               ? decodeParsedFormDataName(filename, decodeMultipartNames)
               : filename;
           const file = new PonyfillFile(chunks, fileName, { type: mimeType });
-          this._formData!.set(decodeParsedFormDataName(name, decodeMultipartNames), file);
+          entries[index] = () =>
+            this._formData!.append(decodeParsedFormDataName(name, decodeMultipartNames), file);
+          appendReadyEntries();
         });
       });
 

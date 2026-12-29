@@ -495,4 +495,129 @@ describe('Form Data', () => {
     expect(requestText).toContain('Content-Type: application/octet-stream');
     expect(requestText).not.toContain('X-Extra: yes');
   });
+
+  it('keeps every value of a repeated urlencoded field', async () => {
+    const req = new PonyfillRequest('http://a', {
+      method: 'POST',
+      body: 'tag=a&tag=b&tag=c',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    });
+    expect((await req.formData()).getAll('tag')).toEqual(['a', 'b', 'c']);
+  });
+
+  it('keeps every value of a repeated multipart field and file', async () => {
+    const formData = new PonyfillFormData();
+    formData.append('tag', 'a');
+    formData.append('tag', 'b');
+    formData.append('file', new PonyfillFile(['1'], 'one.txt'));
+    formData.append('file', new PonyfillFile(['2'], 'two.txt'));
+    const encoded = new PonyfillResponse(formData);
+    const parsed = await new PonyfillResponse(await encoded.arrayBuffer(), {
+      headers: { 'content-type': encoded.headers.get('content-type')! },
+    }).formData();
+    expect(parsed.getAll('tag')).toEqual(['a', 'b']);
+    expect(parsed.getAll('file').map(file => (file as File).name)).toEqual(['one.txt', 'two.txt']);
+  });
+
+  it('keeps multipart entries with the same name in part order', async () => {
+    const boundary = 'boundary';
+    const body = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="entry"; filename="first.txt"',
+      'Content-Type: text/plain',
+      '',
+      'file',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="entry"',
+      '',
+      'text',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+    const parsed = await new PonyfillResponse(body, {
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    }).formData();
+    const entries = parsed.getAll('entry');
+    expect(entries.map(entry => (typeof entry === 'string' ? entry : entry.name))).toEqual([
+      'first.txt',
+      'text',
+    ]);
+  });
+
+  it('keeps interleaved form fields in input order', async () => {
+    const parsed = await new PonyfillRequest('http://a', {
+      method: 'POST',
+      body: 'a=1&b=2&a=3',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    }).formData();
+    expect([...parsed]).toEqual([
+      ['a', '1'],
+      ['b', '2'],
+      ['a', '3'],
+    ]);
+    expect([...parsed.entries()]).toEqual([...parsed]);
+    expect([...parsed.keys()]).toEqual(['a', 'b', 'a']);
+    expect([...parsed.values()]).toEqual(['1', '2', '3']);
+    expect(parsed.getAll('a')).toEqual(['1', '3']);
+
+    const serialized = await new PonyfillResponse(parsed).text();
+    expect([...serialized.matchAll(/name="(\w+)"/g)].map(match => match[1])).toEqual([
+      'a',
+      'b',
+      'a',
+    ]);
+  });
+
+  it('keeps the entry order when setting and deleting fields', () => {
+    const formData = new PonyfillFormData();
+    formData.append('a', '1');
+    formData.append('b', '2');
+    formData.append('a', '3');
+    formData.append('c', '4');
+    formData.set('a', '5');
+    formData.set('d', '6');
+    formData.delete('c');
+    expect([...formData]).toEqual([
+      ['a', '5'],
+      ['b', '2'],
+      ['d', '6'],
+    ]);
+    expect(formData.getAll('a')).toEqual(['5']);
+  });
+
+  it('does not change the form when the result of getAll() is changed', () => {
+    const formData = new PonyfillFormData();
+    formData.append('tag', 'b');
+    formData.append('tag', 'a');
+    formData.getAll('tag').sort();
+    expect(formData.get('tag')).toBe('b');
+    expect(formData.getAll('tag')).toEqual(['b', 'a']);
+    expect([...formData.values()]).toEqual(['b', 'a']);
+  });
+
+  it('leaves the form unchanged when append() fails', () => {
+    const formData = new PonyfillFormData();
+    const frozen = Object.freeze(new PonyfillFile(['x'], 'x.txt'));
+    expect(() => formData.append('x', frozen)).toThrow(TypeError);
+    expect(formData.has('x')).toBe(false);
+    formData.set('x', 'ok');
+    expect(formData.get('x')).toBe('ok');
+    expect([...formData]).toEqual([['x', 'ok']]);
+  });
+
+  it('reads a URLSearchParams body as text', async () => {
+    const res = new PonyfillResponse(new PonyfillURLSearchParams({ a: '1 2' }));
+    expect(await res.text()).toBe('a=1+2');
+    expect(
+      await new PonyfillResponse(new PonyfillURLSearchParams({ b: '3' }))
+        .blob()
+        .then(blob => blob.text()),
+    ).toBe('b=3');
+    expect(
+      new PonyfillRequest('http://a', {
+        method: 'POST',
+        body: new PonyfillURLSearchParams({ a: '1 2' }),
+      }).headers.get('content-length'),
+    ).toBe('5');
+  });
 });

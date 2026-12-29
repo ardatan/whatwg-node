@@ -10519,8 +10519,7 @@
             },
             {
               "name": "Read URLSearchParams response's body as readableStream with mode=undefined",
-              "success": false,
-              "message": "assert_true: Fetch ReadableStream chunks should be Uint8Array expected true got false"
+              "success": true
             },
             {
               "name": "Read array buffer response's body as readableStream with mode=undefined",
@@ -10540,8 +10539,7 @@
             },
             {
               "name": "Read URLSearchParams response's body as readableStream with mode=byob",
-              "success": false,
-              "message": "assert_true: Fetch ReadableStream chunks should be Uint8Array expected true got false"
+              "success": true
             },
             {
               "name": "Read array buffer response's body as readableStream with mode=byob",
@@ -11028,8 +11026,7 @@
             },
             {
               "name": "Initialize Response's body with application/x-www-form-urlencoded;charset=UTF-8",
-              "success": false,
-              "message": "promise_test: Unhandled rejection with value: object \"TypeError: bodyAsText.search is not a function\""
+              "success": true
             },
             {
               "name": "Initialize Response's body with text/plain;charset=UTF-8",
@@ -25308,23 +25305,19 @@
         "cases": [
           {
             "name": "Iterator should return duplicate keys and non-deleted values",
-            "success": false,
-            "message": "assert_array_equals: Default iterator should see duplicate keys expected property 1 to be \"n3\" but got \"n1\" (expected array [\"n1\", \"n3\", \"n1\", \"n3\", \"f1\"] got [\"n1\", \"n1\", \"n3\", \"n3\", \"f1\"])"
+            "success": true
           },
           {
             "name": "Entries iterator should return duplicate keys and non-deleted values",
-            "success": false,
-            "message": "assert_array_equals: entries() iterator should see duplicate keys expected property 1 to be \"n3\" but got \"n1\" (expected array [\"n1\", \"n3\", \"n1\", \"n3\", \"f1\"] got [\"n1\", \"n1\", \"n3\", \"n3\", \"f1\"])"
+            "success": true
           },
           {
             "name": "Keys iterator should return duplicates",
-            "success": false,
-            "message": "assert_array_equals: keys() iterator should see duplicate keys lengths differ, expected array [\"n1\", \"n3\", \"n1\", \"n3\", \"f1\"] length 5, got [\"n1\", \"n3\", \"f1\"] length 3"
+            "success": true
           },
           {
             "name": "Values iterator should return non-deleted values",
-            "success": false,
-            "message": "assert_array_equals: values() iterator should see non-deleted values expected property 1 to be \"v3\" but got \"v4\" (expected array [\"v1\", \"v3\", \"v4\", \"v6\", object \"[object Object]\"] got [\"v1\", \"v4\", \"v3\", \"v6\", object \"[object Object]\"])"
+            "success": true
           }
         ]
       },
@@ -25438,8 +25431,7 @@
           },
           {
             "name": "Removing elements already iterated over causes an element to be skipped during iteration",
-            "success": false,
-            "message": "assert_array_equals: lengths differ, expected array [\"foo\", \"baz\", \"quux\"] length 3, got [\"foo\", \"baz\", \"BAR\", \"quux\"] length 4"
+            "success": true
           },
           {
             "name": "Appending a value pair during iteration causes it to be reached during iteration",
