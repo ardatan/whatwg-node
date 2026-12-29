@@ -118,6 +118,42 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('Deferred Node.js request fields
     });
   });
 
+  it('returns the content type and length when they are read directly', async () => {
+    const url = await serve(req => {
+      const first = req.url.endsWith('/type') ? req.contentType : req.contentLength;
+      return fetchAPI.Response.json({
+        first,
+        contentType: req.contentType,
+        contentLength: req.contentLength,
+      });
+    });
+    const init = { method: 'POST', headers: { 'content-type': 'text/csv' }, body: 'a,b' };
+    expect(await (await fetch(`${url}/type`, init)).json()).toEqual({
+      first: 'text/csv',
+      contentType: 'text/csv',
+      contentLength: 3,
+    });
+    expect(await (await fetch(`${url}/length`, init)).json()).toEqual({
+      first: 3,
+      contentType: 'text/csv',
+      contentLength: 3,
+    });
+  });
+
+  it('keeps a content type that was assigned before the headers were read', async () => {
+    const url = await serve(req => {
+      req.contentType = 'text/plain';
+      req.headers.get('host');
+      return new fetchAPI.Response(req.contentType);
+    });
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'text/csv' },
+      body: 'a,b',
+    });
+    expect(await res.text()).toBe('text/plain');
+  });
+
   it('reads the content type for formData()', async () => {
     const url = await serve(async req => {
       const form = await req.formData();

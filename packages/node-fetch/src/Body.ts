@@ -50,8 +50,29 @@ export interface PonyfillBodyOptions {
 
 export class PonyfillBody<TJSON = any> implements Body {
   bodyUsed = false;
-  contentType: string | null = null;
-  contentLength: number | null = null;
+  protected _contentType: string | null = null;
+  protected _contentLength: number | null = null;
+
+  // Accessors, so that a Node.js request can fill these in when they are first read
+  get contentType(): string | null {
+    this._loadDeferredContentHeaders();
+    return this._contentType;
+  }
+
+  set contentType(value: string | null) {
+    this._loadDeferredContentHeaders();
+    this._contentType = value;
+  }
+
+  get contentLength(): number | null {
+    this._loadDeferredContentHeaders();
+    return this._contentLength;
+  }
+
+  set contentLength(value: number | null) {
+    this._loadDeferredContentHeaders();
+    this._contentLength = value;
+  }
 
   constructor(
     private bodyInit: BodyPonyfillInit | null,
@@ -64,19 +85,19 @@ export class PonyfillBody<TJSON = any> implements Body {
     }
     if (typeof bodyInit === 'string') {
       this.bodyType = BodyInitType.String;
-      this.contentType = 'text/plain;charset=UTF-8';
-      this.contentLength = Buffer.byteLength(bodyInit);
+      this._contentType = 'text/plain;charset=UTF-8';
+      this._contentLength = Buffer.byteLength(bodyInit);
       return;
     }
     if (Buffer.isBuffer(bodyInit)) {
       this.bodyType = BodyInitType.Buffer;
-      this.contentLength = bodyInit.length;
+      this._contentLength = bodyInit.length;
       this._buffer = bodyInit as Buffer<ArrayBuffer>;
       return;
     }
     if (isArrayBufferView(bodyInit)) {
       this.bodyType = BodyInitType.Buffer;
-      this.contentLength = bodyInit.byteLength;
+      this._contentLength = bodyInit.byteLength;
       this._buffer = Buffer.from(bodyInit.buffer, bodyInit.byteOffset, bodyInit.byteLength);
       return;
     }
@@ -96,20 +117,20 @@ export class PonyfillBody<TJSON = any> implements Body {
     if (isBlob(bodyInit)) {
       const blob = bodyInit as PonyfillBlob;
       this.bodyType = BodyInitType.Blob;
-      this.contentType = bodyInit.type;
-      this.contentLength = bodyInit.size;
+      this._contentType = bodyInit.type;
+      this._contentLength = bodyInit.size;
       this._bodyFactory = () => blob.stream();
       return;
     }
     if (bodyInit instanceof ArrayBuffer) {
       this.bodyType = BodyInitType.Buffer;
-      this.contentLength = bodyInit.byteLength;
+      this._contentLength = bodyInit.byteLength;
       this._buffer = Buffer.from(bodyInit, undefined, bodyInit.byteLength);
       return;
     }
     if (isURLSearchParams(bodyInit)) {
       this.bodyType = BodyInitType.String;
-      this.contentType = 'application/x-www-form-urlencoded;charset=UTF-8';
+      this._contentType = 'application/x-www-form-urlencoded;charset=UTF-8';
       this._bodyFactory = () =>
         new PonyfillReadableStream<Uint8Array>(Readable.from(bodyInit.toString()));
       return;
@@ -118,7 +139,7 @@ export class PonyfillBody<TJSON = any> implements Body {
       // It always has the same length, so a FormData body keeps its size when it is sent again
       const boundary = randomUUID();
       this.bodyType = BodyInitType.FormData;
-      this.contentType = `multipart/form-data; boundary=${boundary}`;
+      this._contentType = `multipart/form-data; boundary=${boundary}`;
       this._bodyFactory = () => getStreamFromFormData(bodyInit, boundary);
       return;
     }
@@ -184,26 +205,26 @@ export class PonyfillBody<TJSON = any> implements Body {
   protected handleContentLengthHeader(this: PonyfillBody & { headers: Headers }, forceSet = false) {
     const contentTypeInHeaders = this.headers.get('content-type');
     if (!contentTypeInHeaders) {
-      if (this.contentType) {
-        this.headers.set('content-type', this.contentType);
+      if (this._contentType) {
+        this.headers.set('content-type', this._contentType);
       }
     } else {
-      this.contentType = contentTypeInHeaders;
+      this._contentType = contentTypeInHeaders;
     }
 
     const contentLengthInHeaders = this.headers.get('content-length');
 
     if (forceSet && this.bodyInit == null && !contentLengthInHeaders) {
-      this.contentLength = 0;
+      this._contentLength = 0;
       this.headers.set('content-length', '0');
     }
 
     if (!contentLengthInHeaders) {
-      if (this.contentLength) {
-        this.headers.set('content-length', this.contentLength.toString());
+      if (this._contentLength) {
+        this.headers.set('content-length', this._contentLength.toString());
       }
     } else {
-      this.contentLength = parseInt(contentLengthInHeaders, 10);
+      this._contentLength = parseInt(contentLengthInHeaders, 10);
     }
   }
 
@@ -317,8 +338,8 @@ export class PonyfillBody<TJSON = any> implements Body {
     if (this.bodyType === BodyInitType.String) {
       this._text = this.bodyInit as string;
       this._blob = new PonyfillBlob([this._text], {
-        type: this.contentType || 'text/plain;charset=UTF-8',
-        size: this.contentLength,
+        type: this._contentType || 'text/plain;charset=UTF-8',
+        size: this._contentLength,
       });
     }
     if (this.bodyType === BodyInitType.Blob) {
@@ -327,8 +348,8 @@ export class PonyfillBody<TJSON = any> implements Body {
     }
     if (this._buffer) {
       this._blob = new PonyfillBlob([this._buffer], {
-        type: this.contentType || '',
-        size: this.contentLength,
+        type: this._contentType || '',
+        size: this._contentLength,
       });
       return fakePromise(this._blob);
     }
@@ -337,8 +358,8 @@ export class PonyfillBody<TJSON = any> implements Body {
         () => this._collectChunksFromReadable(),
         chunks => {
           this._blob = new PonyfillBlob(chunks, {
-            type: this.contentType || '',
-            size: this.contentLength,
+            type: this._contentType || '',
+            size: this._contentLength,
           });
           return this._blob;
         },
@@ -366,7 +387,7 @@ export class PonyfillBody<TJSON = any> implements Body {
       ...opts?.formDataLimits,
     };
     this._loadDeferredContentHeaders();
-    const decodeMultipartNames = isMultipartFormData(this.contentType);
+    const decodeMultipartNames = isMultipartFormData(this._contentType);
     return new Promise((resolve, reject) => {
       const stream = this.body?.readable;
       if (!stream) {
@@ -388,10 +409,10 @@ export class PonyfillBody<TJSON = any> implements Body {
       const bb = new Busboy({
         headers: {
           'content-length':
-            typeof this.contentLength === 'number'
-              ? this.contentLength.toString()
-              : this.contentLength || '',
-          'content-type': this.contentType || '',
+            typeof this._contentLength === 'number'
+              ? this._contentLength.toString()
+              : this._contentLength || '',
+          'content-type': this._contentType || '',
         },
         limits: formDataLimits,
         defCharset: 'utf-8',

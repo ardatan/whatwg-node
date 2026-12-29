@@ -238,7 +238,7 @@ export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements
   }
 
   protected override _loadDeferredContentHeaders() {
-    if (this._headers === undefined) {
+    if (this._headers === undefined && this.method !== 'GET' && this.method !== 'HEAD') {
       this._loadDeferredHeaders();
     }
   }
