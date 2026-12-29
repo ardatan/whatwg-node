@@ -1,7 +1,9 @@
 import http, { request as httpRequest, IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { describe, expect, it } from '@jest/globals';
+import { Socket, type AddressInfo } from 'node:net';
+import { describe, expect, it, jest } from '@jest/globals';
 import { createDeferredPromise } from '@whatwg-node/promise-helpers';
+import { discardUnreadNodeRequestBody } from '../src/utils.js';
 import { getRequestFromUWSRequest, type UWSRequest, type UWSResponse } from '../src/uwebsockets.js';
 import { runTestsForEachFetchImpl } from './test-fetch.js';
 import { runTestsForEachServerImpl } from './test-server.js';
@@ -348,6 +350,53 @@ describe('Discard unread request body', () => {
           }
         } finally {
           agent?.destroy();
+        }
+      });
+    });
+
+    describe('a finished Node request', () => {
+      const itIfNode = skipIf(Boolean(globalThis.Bun || globalThis.Deno));
+
+      itIfNode('does not read the request body again after the handler consumed it', async () => {
+        let getRequestBody: ReturnType<typeof jest.spyOn> | undefined;
+        const adapter = createServerAdapter(async request => {
+          await request.json();
+          getRequestBody = jest.spyOn(request, 'body', 'get');
+          return new fetchAPI.Response(null, { status: 204 });
+        });
+        const server = http.createServer(adapter);
+        await new Promise<void>(resolve => server.listen(0, resolve));
+        try {
+          const { port } = server.address() as AddressInfo;
+          const response = await fetch(`http://localhost:${port}`, {
+            method: 'POST',
+            body: '{"ok":true}',
+          });
+          expect(response.status).toBe(204);
+          expect(getRequestBody).toBeDefined();
+          expect(getRequestBody).not.toHaveBeenCalled();
+        } finally {
+          server.closeAllConnections();
+          server.close();
+        }
+      });
+
+      itIfNode('does not inspect the bodies when the request was destroyed', () => {
+        const socket = new Socket();
+        const nodeRequest = new IncomingMessage(socket);
+        nodeRequest.method = 'POST';
+        nodeRequest.destroy();
+        const request = new fetchAPI.Request('http://localhost', { method: 'POST', body: 'x' });
+        const response = new fetchAPI.Response(null, { status: 204 });
+        const getRequestBody = jest.spyOn(request, 'body', 'get');
+        const getResponseBody = jest.spyOn(response, 'body', 'get');
+        try {
+          expect(nodeRequest.readableEnded).toBe(false);
+          discardUnreadNodeRequestBody(nodeRequest, response, request);
+          expect(getRequestBody).not.toHaveBeenCalled();
+          expect(getResponseBody).not.toHaveBeenCalled();
+        } finally {
+          socket.destroy();
         }
       });
     });
