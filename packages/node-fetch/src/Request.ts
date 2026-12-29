@@ -119,7 +119,8 @@ export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements
       if (requestInit) {
         // Members that `init` leaves out keep the input request's values
         const inputRequest = requestInit as Record<string, unknown>;
-        const mergedInit: Record<string, unknown> = { ...options };
+        // Read each member once below, so a getter cannot give two different values
+        const mergedInit: Record<string, unknown> = { formDataLimits: options.formDataLimits };
         const initMembers = options as Record<string, unknown>;
         for (const key of inheritedRequestInitKeys) {
           // Read through property access so members defined as getters (e.g. on a Request) count
@@ -133,20 +134,22 @@ export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements
             mergedInit[key] = inputRequest[key];
           }
         }
-        for (const key of ['headers', 'referrer', 'referrerPolicy'] as const) {
-          if (initMembers[key] !== undefined) {
-            mergedInit[key] = initMembers[key];
-          }
-        }
+        mergedInit['referrer'] = options.referrer;
+        mergedInit['referrerPolicy'] = options.referrerPolicy;
         const inputBody = bodyInit;
+        const initBody = options.body;
         const method = (mergedInit['method'] as string | undefined)?.toUpperCase();
-        if (options.body != null) {
-          bodyInit = options.body;
+        if (initBody != null) {
+          bodyInit = initBody;
         } else if (method === 'GET' || method === 'HEAD') {
           bodyInit = null;
         }
-        if (options.headers === undefined) {
+        const initHeaders = options.headers;
+        if (initHeaders !== undefined) {
+          mergedInit['headers'] = initHeaders;
+        } else {
           const headers = new PonyfillHeaders(inputRequest['headers'] as PonyfillHeadersInit);
+          headers._snapshotHeadersInit();
           // The input's Content-Length describes its body, not a replaced or dropped one
           if (bodyInit !== inputBody) {
             headers.delete('content-length');

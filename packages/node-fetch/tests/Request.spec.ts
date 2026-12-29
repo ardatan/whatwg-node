@@ -145,6 +145,79 @@ describe('Request', () => {
     expect(copy.headers.get('x-test')).toBe('1');
   });
 
+  it('should read each init member only once', async () => {
+    const original = new PonyfillRequest('http://a', { method: 'POST', body: 'payload' });
+    const reads: Record<string, number> = {};
+    const init: Record<string, unknown> = {};
+    const members: Record<string, unknown> = {
+      method: 'PUT',
+      body: 'replacement',
+      headers: { 'x-init': '1' },
+      referrer: 'http://referrer/',
+      referrerPolicy: 'origin',
+      formDataLimits: { fields: 10 },
+    };
+    for (const key of [
+      ...Object.keys(members),
+      'agent',
+      'cache',
+      'credentials',
+      'duplex',
+      'headersSerializer',
+      'integrity',
+      'keepalive',
+      'mode',
+      'redirect',
+      'signal',
+    ]) {
+      Object.defineProperty(init, key, {
+        enumerable: true,
+        get() {
+          reads[key] = (reads[key] ?? 0) + 1;
+          return reads[key] === 1 ? members[key] : undefined;
+        },
+      });
+    }
+
+    const copy = new PonyfillRequest(original, init);
+    expect(copy.method).toBe('PUT');
+    expect(copy.headers.get('x-init')).toBe('1');
+    expect(copy.referrer).toBe('http://referrer/');
+    expect(copy.referrerPolicy).toBe('origin');
+    expect(await copy.text()).toBe('replacement');
+    expect(Object.values(reads)).toEqual(Object.keys(init).map(() => 1));
+  });
+
+  it('should keep the formDataLimits of init', async () => {
+    const original = new PonyfillRequest('http://a', {
+      method: 'POST',
+      body: 'a=1&b=2',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    });
+    const copy = new PonyfillRequest(original, { formDataLimits: { fieldSize: 0 } });
+    await expect(copy.formData()).rejects.toThrow('Field value size exceeded: 0 bytes');
+  });
+
+  it('should snapshot a header record that the caller can still change', () => {
+    const record = { 'x-test': '1', 'set-cookie': ['a=1'] };
+    const original = new PonyfillRequest('http://a', {
+      headers: record as unknown as Record<string, string>,
+    });
+    const copy = new PonyfillRequest(original, {});
+    record['x-test'] = '2';
+    record['set-cookie'].push('b=2');
+    expect(copy.headers.get('x-test')).toBe('1');
+    expect(copy.headers.getSetCookie()).toEqual(['a=1']);
+  });
+
+  it('should snapshot a header sequence that the caller can still change', () => {
+    const sequence: [string, string][] = [['x-test', '1']];
+    const original = new PonyfillRequest('http://a', { headers: sequence });
+    const copy = new PonyfillRequest(original, {});
+    sequence[0][1] = '2';
+    expect(copy.headers.get('x-test')).toBe('1');
+  });
+
   it('should allow agent as RequestInfo and RequestInit', async () => {
     const agent = new Agent();
     const firstPony = new PonyfillRequest('http://a', {
