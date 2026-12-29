@@ -12,14 +12,15 @@ export class PonyfillFormData implements FormData {
   append(name: string, value: string): void;
   append(name: string, value: PonyfillBlob, fileName?: string): void;
   append(name: string, value: PonyfillBlob | string, fileName?: string): void {
+    // Normalize first, so that a value that throws leaves the form unchanged
+    const entry: FormDataEntryValue = isBlob(value)
+      ? getNormalizedFile(name, value, fileName)
+      : value;
     let values = this.map.get(name);
     if (!values) {
       values = [];
       this.map.set(name, values);
     }
-    const entry: FormDataEntryValue = isBlob(value)
-      ? getNormalizedFile(name, value, fileName)
-      : value;
     values.push(entry);
     this.list.push([name, entry]);
   }

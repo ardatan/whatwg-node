@@ -9,4 +9,4 @@ Fix three differences from native `fetch`:
   returns a new array.
 - Reading a `Blob` made from another `Blob` no longer throws a `ReferenceError`.
 - A `URLSearchParams` body is serialized once, so `text()` returns a string, `blob()` and
-  `buffer()` read its content, and the request gets a `Content-Length`.
+  `buffer()` read its content, and a request with a non-empty body gets a `Content-Length`.

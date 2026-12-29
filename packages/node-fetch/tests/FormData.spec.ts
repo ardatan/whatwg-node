@@ -595,6 +595,16 @@ describe('Form Data', () => {
     expect([...formData.values()]).toEqual(['b', 'a']);
   });
 
+  it('leaves the form unchanged when append() fails', () => {
+    const formData = new PonyfillFormData();
+    const frozen = Object.freeze(new PonyfillFile(['x'], 'x.txt'));
+    expect(() => formData.append('x', frozen)).toThrow(TypeError);
+    expect(formData.has('x')).toBe(false);
+    formData.set('x', 'ok');
+    expect(formData.get('x')).toBe('ok');
+    expect([...formData]).toEqual([['x', 'ok']]);
+  });
+
   it('reads a URLSearchParams body as text', async () => {
     const res = new PonyfillResponse(new PonyfillURLSearchParams({ a: '1 2' }));
     expect(await res.text()).toBe('a=1+2');
