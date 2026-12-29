@@ -9,28 +9,55 @@ const { ensureDisposableStackRegisteredForTerminateEvents: register } = await im
 
 const log = message => writeFileSync(1, `${message}\n`);
 
+const asyncDispose = Symbol.asyncDispose || Symbol.for('asyncDispose');
+
+// Behaves like the native AsyncDisposableStack on runtimes that do not have it.
+class FallbackStack {
+  disposed = false;
+  deferred = [];
+  defer(fn) {
+    this.deferred.push(fn);
+  }
+  async disposeAsync() {
+    if (this.disposed) return;
+    this.disposed = true;
+    let error;
+    while (this.deferred.length) {
+      try {
+        await this.deferred.pop()();
+      } catch (err) {
+        error ??= err;
+      }
+    }
+    if (error) throw error;
+  }
+  [asyncDispose]() {
+    return this.disposeAsync();
+  }
+}
+
 function createStack(name, delay = 20) {
-  const deferred = [];
-  return {
-    disposed: false,
-    defer(fn) {
-      deferred.push(fn);
-    },
-    async disposeAsync() {
-      this.disposed = true;
-      if (mode === 'second-signal' && name === 'stack') {
-        setTimeout(() => process.kill(process.pid, 'SIGINT'), 10);
-      }
-      await new Promise(resolve => setTimeout(resolve, delay));
-      for (const fn of deferred.reverse()) {
-        await fn();
-      }
-      log(`disposed ${name}`);
-      if (mode === 'dispose-fails') {
-        throw new Error('disposal failed');
-      }
-    },
-  };
+  const stack = new (globalThis.AsyncDisposableStack || FallbackStack)();
+  register(stack);
+  stack.defer(async () => {
+    if (mode === 'exit') {
+      log('exit disposal');
+      return;
+    }
+    if (mode === 'second-signal' && name === 'stack') {
+      setTimeout(() => process.kill(process.pid, 'SIGINT'), 10);
+    }
+    if (mode === 'late-stack' && name === 'stack') {
+      createStack('late', 250);
+      setTimeout(() => process.kill(process.pid, 'SIGINT'), 10);
+    }
+    await new Promise(resolve => setTimeout(resolve, delay));
+    log(`disposed ${name}`);
+    if (mode === 'dispose-fails') {
+      throw new Error('disposal failed');
+    }
+  });
+  return stack;
 }
 
 function appHandler() {
@@ -44,8 +71,11 @@ function appHandler() {
 if (mode === 'once-before') process.once(signal, appHandler);
 if (mode === 'on-before') process.on(signal, appHandler);
 
-const stack = createStack('stack', mode === 'second-signal' ? 100 : 20);
-register(stack);
+const inFlight = mode === 'in-flight' || mode === 'in-flight-symbol';
+const stack = createStack(
+  'stack',
+  mode === 'second-signal' || mode === 'late-stack' || inFlight ? 100 : 20,
+);
 
 if (mode === 'once-after') process.once(signal, appHandler);
 if (mode === 'prepend-once-after') process.prependOnceListener(signal, appHandler);
@@ -68,7 +98,9 @@ if (mode === 'duplicate-copy') {
   writeFileSync(copy, readFileSync(source));
   const other = await import(pathToFileURL(copy).href);
   rmSync(dir, { recursive: true, force: true });
-  other.ensureDisposableStackRegisteredForTerminateEvents(createStack('copy'));
+  const copyStack = new (globalThis.AsyncDisposableStack || FallbackStack)();
+  other.ensureDisposableStackRegisteredForTerminateEvents(copyStack);
+  copyStack.defer(() => log('disposed copy'));
 }
 if (mode === 'pid-1') {
   Object.defineProperty(process, 'pid', { value: 1, configurable: true });
@@ -81,10 +113,6 @@ if (mode === 'kill-fails') {
 }
 
 if (mode === 'exit') {
-  stack.disposeAsync = () => {
-    log('exit disposal');
-    return Promise.resolve();
-  };
   process.kill = () => log('kill called');
   process.exit(0);
 }
@@ -94,6 +122,9 @@ setTimeout(() => {
   log('still running');
   process.exit(99);
 }, 5000);
+
+if (mode === 'in-flight') stack.disposeAsync();
+if (mode === 'in-flight-symbol') stack[asyncDispose]();
 
 setTimeout(() => {
   if (mode === 'pid-1' || mode === 'kill-fails') {

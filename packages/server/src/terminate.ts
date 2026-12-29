@@ -11,17 +11,67 @@ interface TerminateSignalState {
 // listeners.
 const kRegisterDisposableStack = Symbol.for('@whatwg-node/server/registerDisposableStack');
 
+/**
+ * Remembers the first disposal of a stack. `disposed` turns true before the cleanup finishes, and
+ * calling `disposeAsync()` again does not wait for that cleanup.
+ */
+function trackDisposal(stack: AsyncDisposableStack): () => unknown {
+  let started = false;
+  let disposal: unknown;
+  const asyncDispose = Symbol.asyncDispose || Symbol.for('asyncDispose');
+  const methods = stack as any;
+  for (const key of ['disposeAsync', asyncDispose]) {
+    const original = methods[key];
+    if (typeof original !== 'function') {
+      continue;
+    }
+    const tracked = function (this: AsyncDisposableStack) {
+      if (this !== stack || started) {
+        return original.call(this);
+      }
+      started = true;
+      try {
+        disposal = original.call(this);
+      } catch (error) {
+        disposal = Promise.reject(error);
+        (disposal as Promise<unknown>).catch(() => {});
+        throw error;
+      }
+      return disposal;
+    };
+    Object.defineProperty(stack, key, { value: tracked, writable: true, configurable: true });
+  }
+  return () => {
+    if (!started && !stack.disposed) {
+      try {
+        stack.disposeAsync();
+      } catch {}
+    }
+    return disposal;
+  };
+}
+
 function createTerminateRegistry(proc: NodeJS.Process) {
-  const disposableStacks = new Set<AsyncDisposableStack>();
+  const disposableStacks = new Map<AsyncDisposableStack, () => unknown>();
   let disposal: Promise<unknown> | undefined;
 
   function disposeAll() {
-    const current = Promise.allSettled(
-      [...disposableStacks].map(stack => !stack.disposed && stack.disposeAsync()),
-    );
+    const current = Promise.allSettled([...disposableStacks.values()].map(dispose => dispose()));
     // A second signal must wait for the disposal the first one started.
     disposal = disposal ? Promise.all([disposal, current]) : current;
     return disposal;
+  }
+
+  async function waitForDisposal() {
+    let current = disposeAll();
+    while (true) {
+      await current;
+      // Another signal may have started disposing stacks registered in the meantime.
+      if (disposal === current) {
+        return;
+      }
+      current = disposal!;
+    }
   }
 
   proc.once('exit', disposeAll);
@@ -74,12 +124,7 @@ function createTerminateRegistry(proc: NodeJS.Process) {
       });
     }
 
-    let reraised = false;
     function reraise(signal: TerminateSignal) {
-      if (reraised) {
-        return;
-      }
-      reraised = true;
       const exitCode = signal === 'SIGINT' ? 130 : 143;
       // The kernel ignores a default-action signal that PID 1 sends to itself.
       if (proc.pid === 1) {
@@ -98,6 +143,8 @@ function createTerminateRegistry(proc: NodeJS.Process) {
       proc.on('newListener', onNewListener);
     }
 
+    // The earliest signal that no other listener handles is raised again.
+    const candidates: [TerminateSignal, TerminateSignalState][] = [];
     for (const signal of terminateSignals) {
       const state: TerminateSignalState = {
         otherListenerRemoved: false,
@@ -108,9 +155,19 @@ function createTerminateRegistry(proc: NodeJS.Process) {
             proc.removeListener('removeListener', onRemoveListener);
             proc.removeListener('newListener', onNewListener);
           }
-          return disposeAll().then(() => {
-            if (!handledByOther && !hasOtherListener(signal, state)) {
-              reraise(signal);
+          const disposed = waitForDisposal();
+          if (handledByOther) {
+            return disposed;
+          }
+          candidates.push([signal, state]);
+          if (candidates.length > 1) {
+            return disposed;
+          }
+          return disposed.then(() => {
+            const candidate = candidates.find(([name, entry]) => !hasOtherListener(name, entry));
+            candidates.length = 0;
+            if (candidate) {
+              reraise(candidate[0]);
             }
           });
         },
@@ -126,7 +183,7 @@ function createTerminateRegistry(proc: NodeJS.Process) {
 
   return function registerDisposableStack(disposableStack: AsyncDisposableStack) {
     if (!disposableStacks.has(disposableStack)) {
-      disposableStacks.add(disposableStack);
+      disposableStacks.set(disposableStack, trackDisposal(disposableStack));
       disposableStack.defer(() => {
         disposableStacks.delete(disposableStack);
       });

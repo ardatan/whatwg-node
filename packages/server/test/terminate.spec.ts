@@ -55,7 +55,14 @@ describeTerminate('disposeOnProcessTerminate', () => {
     });
   }
 
-  for (const mode of ['dispose-fails', 'already-disposed', 'removed-earlier', 'second-signal']) {
+  for (const mode of [
+    'dispose-fails',
+    'already-disposed',
+    'in-flight',
+    'in-flight-symbol',
+    'removed-earlier',
+    'second-signal',
+  ]) {
     it(`ends the process after disposal (${mode})`, async () => {
       const result = await runChild(mode);
       expect(result.code).toBeNull();
@@ -79,6 +86,14 @@ describeTerminate('disposeOnProcessTerminate', () => {
       expect(result.output.at(-1)).toBe('app done');
     });
   }
+
+  it('waits for a stack that a later signal started disposing', async () => {
+    expect(await runChild('late-stack')).toEqual({
+      code: null,
+      signal: 'SIGTERM',
+      output: ['disposed stack', 'disposed late'],
+    });
+  });
 
   it('shares one handler between copies of the package', async () => {
     const result = await runChild('duplicate-copy');
