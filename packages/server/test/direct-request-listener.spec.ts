@@ -72,7 +72,7 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('Direct Node request listener', 
   runTestsForEachFetchImpl((implementation, { fetchAPI, createServerAdapter }) => {
     // Native responses are streamed, so sending them always returns a promise
     const returnedAs = (sync: boolean) => ({
-      sync: implementation === 'node-http' && sync,
+      sync: implementation !== 'native' && sync,
       value: undefined,
     });
     const ok = () => new fetchAPI.Response('Hello');
