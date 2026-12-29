@@ -298,7 +298,8 @@ export function getRequestFromUWSRequest({
           // Stream path so abort rejects with aborted/closed instead of parsing a partial body.
           return new fetchAPI.Request(url, {
             method: method || 'POST',
-            headers,
+            // `this` instead of `target`, because capturing it in this closure slows every request
+            headers: this.headers,
             body: getBody(),
             signal: controller.signal,
             // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -316,7 +317,8 @@ export function getRequestFromUWSRequest({
           }
           const cloned = new fetchAPI.Request(url, {
             method,
-            headers,
+            // `this` instead of `target`, because capturing it in this closure slows every request
+            headers: this.headers,
             signal: controller.signal,
             // eslint-disable-next-line @typescript-eslint/ban-ts-comment
             // @ts-ignore - not in the TS types yet
