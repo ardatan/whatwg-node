@@ -146,9 +146,7 @@ export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements
           bodyInit = null;
         }
         if (options.headers === undefined) {
-          const headers = new PonyfillHeaders(
-            Array.from(inputRequest['headers'] as Iterable<[string, string]>),
-          );
+          const headers = new PonyfillHeaders(inputRequest['headers'] as PonyfillHeadersInit);
           // The input's Content-Length describes its body, not a replaced or dropped one
           if (bodyInit !== inputBody) {
             headers.delete('content-length');

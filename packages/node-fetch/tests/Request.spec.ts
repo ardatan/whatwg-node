@@ -103,6 +103,7 @@ describe('Request', () => {
     const original = new PonyfillRequest('http://a', { method: 'POST', body: 'payload' });
     const copy = new PonyfillRequest(original, { body: 'a much longer body' });
     expect(copy.headers.get('content-length')).toBe('18');
+    expect(original.headers.get('content-length')).toBe('7');
 
     const server = createServer((req, res) => {
       const chunks: Buffer[] = [];
