@@ -1,7 +1,12 @@
 import { chain, getInstrumented } from '@envelop/instrumentation';
 import { AsyncDisposableStack, DisposableSymbols } from '@whatwg-node/disposablestack';
 import * as DefaultFetchAPI from '@whatwg-node/fetch';
-import { handleMaybePromise, MaybePromise } from '@whatwg-node/promise-helpers';
+import {
+  handleMaybePromise,
+  MaybePromise,
+  fakePromise as toPromise,
+  unfakePromise,
+} from '@whatwg-node/promise-helpers';
 import {
   Instrumentation,
   OnRequestHook,
@@ -353,35 +358,154 @@ function createServerAdapter<
     );
   }
 
+  function sendListenerResponse(
+    nodeRequest: NodeRequest,
+    nodeResponse: NodeResponse,
+    response: Response,
+  ): MaybePromise<void> {
+    let sent$: Promise<void>;
+    try {
+      const sent = sendNodeResponse(response, nodeResponse, nodeRequest, useSingleWriteHead);
+      if (!isPromise(sent)) {
+        return;
+      }
+      sent$ = toPromise(sent).then(noop, logUnexpectedRequestError);
+    } catch (err) {
+      logUnexpectedRequestError(err);
+      return;
+    }
+    return unfakePromise(sent$);
+  }
+
+  function sendListenerError(
+    nodeRequest: NodeRequest,
+    nodeResponse: NodeResponse,
+    err: unknown,
+  ): MaybePromise<void> {
+    let response: Response;
+    try {
+      // For request listener case, the expected fetchAPI can be used
+      response = handleErrorFromRequestHandler(err, expectedFetchAPI.Response);
+    } catch (unexpected) {
+      logUnexpectedRequestError(unexpected);
+      return;
+    }
+    return sendListenerResponse(nodeRequest, nodeResponse, response);
+  }
+
+  function failListener(
+    nodeRequest: NodeRequest,
+    nodeResponse: NodeResponse,
+    err: unknown,
+  ): MaybePromise<void> {
+    try {
+      discardUnreadNodeRequestBody(nodeRequest);
+    } catch (discardErr) {
+      return sendListenerError(nodeRequest, nodeResponse, discardErr);
+    }
+    return sendListenerError(nodeRequest, nodeResponse, err);
+  }
+
+  function finishListener(
+    nodeRequest: NodeRequest,
+    nodeResponse: NodeResponse,
+    request: Request,
+    response: Response,
+  ): MaybePromise<void> {
+    try {
+      discardUnreadNodeRequestBody(nodeRequest, response, request);
+    } catch (err) {
+      return sendListenerError(nodeRequest, nodeResponse, err);
+    }
+    return sendListenerResponse(nodeRequest, nodeResponse, response);
+  }
+
+  // `toPromise` and `unfakePromise` treat fake promises and other thenables like `handleMaybePromise`
+  function awaitListener(
+    nodeRequest: NodeRequest,
+    nodeResponse: NodeResponse,
+    request: Request,
+    response$: Promise<Response>,
+  ): MaybePromise<void> {
+    // A thenable that settles at once runs its callback inside `then`
+    let settled = false;
+    let settled$: Promise<void>;
+    try {
+      settled$ = toPromise(response$).then(
+        response => {
+          settled = true;
+          return finishListener(nodeRequest, nodeResponse, request, response);
+        },
+        err => {
+          settled = true;
+          return failListener(nodeRequest, nodeResponse, err);
+        },
+      );
+    } catch (err) {
+      if (!settled) {
+        return sendListenerError(nodeRequest, nodeResponse, err);
+      }
+      logUnexpectedRequestError(err);
+      return;
+    }
+    try {
+      return unfakePromise(settled$);
+    } catch (err) {
+      logUnexpectedRequestError(err);
+    }
+  }
+
+  // Same steps as `handleNodeRequestAndResponse` followed by sending the response, in one chain.
+  // Closures are only made when the handler returns a promise.
+  function listenForRequest(
+    nodeRequest: NodeRequest,
+    nodeResponse: NodeResponse,
+    ctx: Partial<TServerContext>[] | undefined,
+  ): MaybePromise<void> {
+    const serverContext: any = {
+      req: nodeRequest,
+      res: nodeResponse,
+      waitUntil,
+    };
+    let request: Request;
+    try {
+      const responseForRequest: NodeResponse = (nodeResponse as any).raw || nodeResponse;
+      if (ctx !== undefined) {
+        completeAssign(serverContext, ...ctx);
+        if (!serverContext.waitUntil) {
+          serverContext.waitUntil = waitUntil;
+        }
+      }
+      request = normalizeNodeRequest(
+        nodeRequest,
+        expectedFetchAPI,
+        responseForRequest,
+        useCustomAbortCtrl,
+      );
+    } catch (err) {
+      return sendListenerError(nodeRequest, nodeResponse, err);
+    }
+
+    let response$: MaybePromise<Response>;
+    let responseIsPromise: boolean;
+    try {
+      response$ = handleRequest(request, serverContext, expectedFetchAPI);
+      responseIsPromise = isPromise(response$);
+    } catch (err) {
+      return failListener(nodeRequest, nodeResponse, err);
+    }
+    if (responseIsPromise) {
+      return awaitListener(nodeRequest, nodeResponse, request, response$ as Promise<Response>);
+    }
+    return finishListener(nodeRequest, nodeResponse, request, response$ as Response);
+  }
+
   function requestListener(
     nodeRequest: NodeRequest,
     nodeResponse: NodeResponse,
     ...ctx: Partial<TServerContext>[]
   ) {
-    const defaultServerContext = {
-      req: nodeRequest,
-      res: nodeResponse,
-      waitUntil,
-    };
-    const send = (response: Response) =>
-      sendNodeResponse(response, nodeResponse, nodeRequest, useSingleWriteHead);
-    return handleMaybePromise(
-      () =>
-        handleMaybePromise(
-          () =>
-            handleNodeRequestAndResponse(
-              nodeRequest,
-              nodeResponse,
-              defaultServerContext as any,
-              ...ctx,
-            ),
-          send,
-          // For request listener case, the expected fetchAPI can be used
-          err => send(handleErrorFromRequestHandler(err, expectedFetchAPI.Response)),
-        ),
-      noop,
-      logUnexpectedRequestError,
-    );
+    return listenForRequest(nodeRequest, nodeResponse, ctx.length > 0 ? ctx : undefined);
   }
 
   function handleUWS(res: UWSResponse, req: UWSRequest, ...ctx: Partial<TServerContext>[]) {
@@ -495,7 +619,7 @@ function createServerAdapter<
     return handleAbortSignalAndPromiseResponse(res$, input.signal);
   };
 
-  const genericRequestHandler = (
+  const dispatchRequest = (
     input:
       | Request
       | FetchEvent
@@ -536,6 +660,19 @@ function createServerAdapter<
     // Then ctx is present and it is the context
     return fetchFn(input, ...maybeCtx);
   };
+
+  // Node.js calls a listener with the request and the response only, which needs no argument arrays
+  function genericRequestHandler(input: any): any {
+    if (arguments.length === 2) {
+      // eslint-disable-next-line prefer-rest-params
+      const second = arguments[1];
+      if (isNodeRequest(input) && isServerResponse(second)) {
+        return listenForRequest(input, second, undefined);
+      }
+    }
+    // eslint-disable-next-line prefer-rest-params
+    return Reflect.apply(dispatchRequest, undefined, arguments);
+  }
 
   const adapterObj: ServerAdapterObject<TServerContext> = {
     handleRequest: handleRequestWithWaitUntil,
@@ -610,9 +747,6 @@ function createServerAdapter<
           return serverAdapterBaseObjectProp;
         }
       }
-    },
-    apply(_, __, args: Parameters<ServerAdapterObject<TServerContext>['handle']>) {
-      return genericRequestHandler(...args);
     },
   });
   return serverAdapter as ServerAdapter<TServerContext, TBaseObject>;
