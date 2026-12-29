@@ -585,6 +585,16 @@ describe('Form Data', () => {
     expect(formData.getAll('a')).toEqual(['5']);
   });
 
+  it('does not change the form when the result of getAll() is changed', () => {
+    const formData = new PonyfillFormData();
+    formData.append('tag', 'b');
+    formData.append('tag', 'a');
+    formData.getAll('tag').sort();
+    expect(formData.get('tag')).toBe('b');
+    expect(formData.getAll('tag')).toEqual(['b', 'a']);
+    expect([...formData.values()]).toEqual(['b', 'a']);
+  });
+
   it('reads a URLSearchParams body as text', async () => {
     const res = new PonyfillResponse(new PonyfillURLSearchParams({ a: '1 2' }));
     expect(await res.text()).toBe('a=1+2');

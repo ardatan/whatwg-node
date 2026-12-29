@@ -36,7 +36,8 @@ export class PonyfillFormData implements FormData {
   }
 
   getAll(name: string): FormDataEntryValue[] {
-    return this.map.get(name) || [];
+    // A copy, so that changing the result does not change the form
+    return this.map.get(name)?.slice() ?? [];
   }
 
   has(name: string): boolean {
