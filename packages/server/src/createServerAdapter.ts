@@ -82,6 +82,8 @@ export interface ServerAdapterOptions<TServerContext> {
 
 const EMPTY_OBJECT = {};
 
+const nativePromiseThen = Promise.prototype.then;
+
 function noop() {}
 
 function logUnexpectedRequestError(err: any) {
@@ -420,39 +422,61 @@ function createServerAdapter<
     return sendListenerResponse(nodeRequest, nodeResponse, response);
   }
 
-  // `toPromise` and `unfakePromise` treat fake promises and other thenables like `handleMaybePromise`
+  // Fake promises and other thenables keep the nested chain, because their `then` can return
+  // a promise of its own that rejects after the callbacks ran
+  function awaitThenableListener(
+    nodeRequest: NodeRequest,
+    nodeResponse: NodeResponse,
+    request: Request,
+    response$: Promise<Response>,
+  ): MaybePromise<void> {
+    const send = (response: Response) =>
+      sendNodeResponse(response, nodeResponse, nodeRequest, useSingleWriteHead);
+    return handleMaybePromise(
+      () =>
+        handleMaybePromise(
+          () =>
+            handleMaybePromise(
+              () => response$,
+              response => {
+                discardUnreadNodeRequestBody(nodeRequest, response, request);
+                return response;
+              },
+              err => {
+                discardUnreadNodeRequestBody(nodeRequest);
+                throw err;
+              },
+            ),
+          send,
+          // For request listener case, the expected fetchAPI can be used
+          err => send(handleErrorFromRequestHandler(err, expectedFetchAPI.Response)),
+        ),
+      noop,
+      logUnexpectedRequestError,
+    );
+  }
+
   function awaitListener(
     nodeRequest: NodeRequest,
     nodeResponse: NodeResponse,
     request: Request,
     response$: Promise<Response>,
   ): MaybePromise<void> {
-    // A thenable that settles at once runs its callback inside `then`
-    let settled = false;
-    let settled$: Promise<void>;
+    let native: boolean;
     try {
-      settled$ = toPromise(response$).then(
-        response => {
-          settled = true;
-          return finishListener(nodeRequest, nodeResponse, request, response);
-        },
-        err => {
-          settled = true;
-          return failListener(nodeRequest, nodeResponse, err);
-        },
-      );
-    } catch (err) {
-      if (!settled) {
-        return sendListenerError(nodeRequest, nodeResponse, err);
-      }
-      logUnexpectedRequestError(err);
-      return;
+      native =
+        Object.getPrototypeOf(response$) === Promise.prototype &&
+        response$.then === nativePromiseThen;
+    } catch {
+      native = false;
     }
-    try {
-      return unfakePromise(settled$);
-    } catch (err) {
-      logUnexpectedRequestError(err);
+    if (!native) {
+      return awaitThenableListener(nodeRequest, nodeResponse, request, response$);
     }
+    return response$.then(
+      response => finishListener(nodeRequest, nodeResponse, request, response),
+      err => failListener(nodeRequest, nodeResponse, err),
+    );
   }
 
   // Same steps as `handleNodeRequestAndResponse` followed by sending the response, in one chain.

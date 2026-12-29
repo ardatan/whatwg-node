@@ -29,15 +29,27 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('Direct Node request listener', 
   /** Sends one request and returns what the client saw and what the listener returned. */
   async function call(listener: Listener, method = 'GET') {
     const returned$ = createDeferredPromise<{ sync: boolean; value: unknown }>();
+    // The failure is rethrown by the `await` below
+    returned$.promise.catch(() => {});
     const server = createServer((req, res) => {
-      const returned = listener(req, res);
+      const fail = (err: unknown) => {
+        returned$.reject(err);
+        res.destroy();
+      };
+      let returned: unknown;
+      try {
+        returned = listener(req, res);
+      } catch (err) {
+        fail(err);
+        return;
+      }
       const sync = returned === undefined;
       Promise.resolve(returned).then(value => {
         returned$.resolve({ sync, value });
         if (!res.writableEnded) {
           res.destroy();
         }
-      }, returned$.reject);
+      }, fail);
     });
     await new Promise<void>(resolve => server.listen(0, resolve));
     cleanups.push(() => {
@@ -117,6 +129,15 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('Direct Node request listener', 
             false,
           ],
           ['a thenable that rejects at once', () => thenable((_res, rej) => rej(failure())), true],
+          [
+            'a thenable whose chain rejects after fulfilling',
+            () =>
+              thenable(res => {
+                res(ok());
+                return Promise.reject(failure());
+              }),
+            false,
+          ],
           [
             'a thenable whose then throws',
             () =>
