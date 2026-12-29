@@ -24,7 +24,7 @@ export const suites: Record<SuiteName, SuiteDefinition> = {
     subject: '@whatwg-node/server (this PR)',
     scenarios: serverScenarios,
     competitors: { srvx: `srvx ${devDependencies['srvx']}` },
-    knownBehind: ['text/srvx', 'json/srvx', 'post-json/srvx', 'stream/srvx'],
+    knownBehind: ['text/srvx', 'json/srvx', 'post-json/srvx'],
   },
   uws: {
     title: '`@whatwg-node/server` on uWebSockets.js',

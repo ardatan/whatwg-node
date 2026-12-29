@@ -58,8 +58,8 @@ only. Both builds are measured against the same competitor samples, so a change 
 ratios is the direct comparison with the base.
 
 `knownBehind` in `suites.ts` lists the pairs where `master` was already slower on a GitHub runner:
-all four `srvx` scenarios, `undici` for the streamed 1 MB response, and both competitors for GET
-small JSON. They are shown as behind and only the second rule can fail them.
+`srvx` for GET plain text, GET JSON and POST JSON, `undici` for the streamed 1 MB response, and both
+competitors for GET small JSON. They are shown as behind and only the second rule can fail them.
 
 Results against a competitor differ between runners. GET small JSON was 14% faster than `undici` in
 one run and 22% slower in another, while the base comparison stayed within 3% in both. The CPU is
