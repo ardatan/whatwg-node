@@ -40,6 +40,51 @@ describe('Request Abort', () => {
         1000,
       );
 
+      // The client is gone before there is a response to send, so the adapter never reads the
+      // body. It must still cancel it, or whatever produces the body is never released.
+      // Skip Bun/Deno: the runtime sends the response there, not the adapter.
+      skipIf(
+        serverImplName === 'Bun' ||
+          serverImplName === 'Deno' ||
+          !!globalThis.Bun ||
+          !!globalThis.Deno,
+      )(
+        'cancels the response body if the client leaves before the response is ready',
+        async () => {
+          const handlerCalled$ = createDeferredPromise<void>();
+          const cancelled$ = createDeferredPromise<void>();
+          const adapter = createServerAdapter(async (request: Request) => {
+            const aborted = new Promise<void>(resolve =>
+              request.signal.addEventListener('abort', () => resolve(), { once: true }),
+            );
+            handlerCalled$.resolve();
+            await aborted;
+            return new fetchAPI.Response(
+              new fetchAPI.ReadableStream({
+                cancel() {
+                  cancelled$.resolve();
+                },
+              }),
+            );
+          });
+          await server.addOnceHandler(adapter);
+
+          const url = new URL(server.url);
+          const transport = url.protocol === 'https:' ? https : http;
+          const req = transport.get({
+            hostname: url.hostname,
+            port: url.port,
+            path: url.pathname + url.search,
+          });
+          req.on('error', () => {}); // the hang-up below
+          await handlerCalled$.promise;
+          req.destroy();
+
+          await cancelled$.promise;
+        },
+        2000,
+      );
+
       // #3011: error/abort on the response body must destroy the Node response and
       // close the socket (client sees RST / ECONNRESET). Use raw node:http(s) so we
       // assert the socket itself. Skip uWS/Bun/Deno (different write paths).

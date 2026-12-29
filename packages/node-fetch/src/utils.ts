@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { Readable, Writable } from 'node:stream';
+import { getDefaultHighWaterMark, Readable, Writable } from 'node:stream';
 import { PonyfillCompressionFormat } from './CompressionStream';
 
 function isHeadersInstance(obj: any): obj is Headers {
@@ -68,12 +68,12 @@ export function pipeThrough({
     dest.once('error', onError);
   }
 
-  src.once('error', (e: Error) => {
+  src.once('error', (e: Error & { code?: string }) => {
     // if the readable stream (src) emits an error during pipe, the writable
     // destination (dest) is not closed automatically. that needs to be
     // done manually. the readable stream is closed when error is emitted,
     // so only the writable destination needs to be destroyed
-    dest.destroy(e);
+    dest.destroy(signal?.aborted ? signal.reason || e : createTerminatedError(e));
   });
 
   dest.once('close', () => {
@@ -85,27 +85,37 @@ export function pipeThrough({
   });
 
   if (signal) {
-    // this is faster than `import('node:signal').addAbortSignal(signal, src)`
-    const srcRef = new WeakRef(src);
-    const signalRef = new WeakRef(signal);
-    function cleanup() {
-      signalRef.deref()?.removeEventListener('abort', onAbort);
-      srcRef.deref()?.removeListener('end', cleanup);
-      srcRef.deref()?.removeListener('error', cleanup);
-      srcRef.deref()?.removeListener('close', cleanup);
-    }
-    function onAbort() {
-      srcRef.deref()?.destroy(new AbortError());
-      cleanup();
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-    // this is faster than `import('node:signal').finished(src, cleanup)`
-    src.once('end', cleanup);
-    src.once('error', cleanup);
-    src.once('close', cleanup);
+    destroyOnAbort(src, signal);
   }
 
   src.pipe(dest, { end: true /* already default */ });
+}
+
+/** The same error as the native `fetch` of Node for a body that ends too early. */
+export function createTerminatedError(cause: Error & { code?: string }) {
+  const error = new TypeError('terminated', { cause });
+  // The native error has no code, but callers may already check for `ECONNRESET`.
+  return cause.code ? Object.assign(error, { code: cause.code }) : error;
+}
+
+/** Faster than `addAbortSignal(signal, src)` and `finished(src, cleanup)` of `node:stream`. */
+export function destroyOnAbort(src: Readable, signal: AbortSignal) {
+  const srcRef = new WeakRef(src);
+  const signalRef = new WeakRef(signal);
+  function cleanup() {
+    signalRef.deref()?.removeEventListener('abort', onAbort);
+    srcRef.deref()?.removeListener('end', cleanup);
+    srcRef.deref()?.removeListener('error', cleanup);
+    srcRef.deref()?.removeListener('close', cleanup);
+  }
+  function onAbort() {
+    srcRef.deref()?.destroy(new AbortError());
+    cleanup();
+  }
+  signal.addEventListener('abort', onAbort, { once: true });
+  src.once('end', cleanup);
+  src.once('error', cleanup);
+  src.once('close', cleanup);
 }
 
 export function endStream(stream: { end: (...args: any[]) => void }) {
@@ -140,4 +150,40 @@ export function getSupportedFormats(): PonyfillCompressionFormat[] {
   }
   baseFormats.push('zstd');
   return baseFormats;
+}
+
+/**
+ * Like piping into a `PassThrough`, but without the cost of its writable side and
+ * transform. `src` starts to flow right away here too, so a small body that is never
+ * read still releases its socket.
+ */
+export function forwardReadable(src: Readable, signal: AbortSignal | undefined): Readable {
+  const dest = new Readable({
+    // Each side of a `PassThrough` holds the default, which is lower on Windows and can be
+    // changed by the process.
+    highWaterMark: 2 * getDefaultHighWaterMark(false),
+    read() {
+      src.resume();
+    },
+    destroy(err, callback) {
+      if (!src.destroyed) {
+        src.destroy();
+      }
+      callback(err);
+    },
+  });
+  src.on('data', (chunk: Buffer) => {
+    if (!dest.push(chunk)) {
+      src.pause();
+    }
+  });
+  src.once('end', () => dest.push(null));
+  src.once('error', (err: Error & { code?: string }) => {
+    // The same errors as in `pipeThrough`
+    dest.destroy(signal?.aborted ? signal.reason || err : createTerminatedError(err));
+  });
+  if (signal) {
+    destroyOnAbort(src, signal);
+  }
+  return dest;
 }

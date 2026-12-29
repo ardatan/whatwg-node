@@ -1,4 +1,5 @@
 import { fakePromise } from '@whatwg-node/promise-helpers';
+import { assertValidCookie } from './assertValidCookie.js';
 import { CookieChangeEvent } from './CookieChangeEvent.js';
 import { parse } from './parse.js';
 import {
@@ -72,6 +73,7 @@ export class CookieStore extends EventTarget {
       }
     }
 
+    assertValidCookie(item);
     if (item.name === '' && item.value && item.value.includes('=')) {
       throw new TypeError("Cookie value cannot contain '=' if the name is empty");
     }

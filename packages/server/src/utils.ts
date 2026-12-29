@@ -91,22 +91,7 @@ function isRequestBody(body: any): body is BodyInit {
   return false;
 }
 
-export function normalizeNodeRequest(
-  nodeRequest: NodeRequest,
-  fetchAPI: FetchAPI,
-  nodeResponse?: NodeResponse,
-  __useCustomAbortCtrl?: boolean,
-): Request {
-  const rawRequest = nodeRequest.raw || nodeRequest.req || nodeRequest;
-  let fullUrl = buildFullUrl(rawRequest);
-  if (nodeRequest.query) {
-    const url = new fetchAPI.URL(fullUrl);
-    for (const key in nodeRequest.query) {
-      url.searchParams.set(key, nodeRequest.query[key]);
-    }
-    fullUrl = url.toString();
-  }
-
+function normalizeNodeHeaders(nodeRequest: NodeRequest): Record<string, string> {
   let normalizedHeaders: Record<string, string> = nodeRequest.headers;
   if (nodeRequest.headers?.[':method']) {
     normalizedHeaders = {};
@@ -116,30 +101,157 @@ export function normalizeNodeRequest(
       }
     }
   }
-  const controller = __useCustomAbortCtrl
-    ? createCustomAbortControllerSignal()
-    : new AbortController();
+  return normalizedHeaders;
+}
+
+/** Only `@whatwg-node/node-fetch` has this factory, so other `Request` classes keep the eager path. */
+const kCreateNodeRequest = Symbol.for('@whatwg-node/node-fetch/createNodeRequest');
+
+interface NodeRequestHooks {
+  url(nodeRequest: NodeRequest): string;
+  headers(nodeRequest: NodeRequest): Record<string, string>;
+  signal(nodeRequest: NodeRequest, nodeResponse: NodeResponse | undefined): AbortSignal;
+}
+
+type CreateNodeRequest = (
+  method: string | undefined,
+  body: unknown,
+  hooks: NodeRequestHooks,
+  nodeRequest: NodeRequest,
+  nodeResponse: NodeResponse | undefined,
+) => Request;
+
+/** An HTTP/2 response also emits `finish` when its stream is reset. */
+function isHttp2ResponseComplete(nodeResponse: Http2ServerResponse) {
+  return nodeResponse.writableEnded && nodeResponse.writableFinished;
+}
+
+function watchHttp2Response(nodeResponse: Http2ServerResponse, closeEventListener: () => void) {
+  if (nodeResponse.stream.destroyed) {
+    if (!isHttp2ResponseComplete(nodeResponse)) {
+      closeEventListener();
+    }
+    return;
+  }
+  nodeResponse.once('error', closeEventListener);
+  nodeResponse.once('close', () => {
+    if (!isHttp2ResponseComplete(nodeResponse)) {
+      closeEventListener();
+    }
+  });
+}
+
+function createNodeRequestSignal(
+  controller: AbortController,
+  nodeRequest: NodeRequest,
+  nodeResponse: NodeResponse | undefined,
+): AbortSignal {
   if (nodeResponse?.once) {
-    const closeEventListener: EventListener = () => {
+    const rawRequest = nodeRequest.raw || nodeRequest.req || nodeRequest;
+    const http2Response =
+      nodeResponse.destroyed === undefined && (nodeResponse as Http2ServerResponse).stream
+        ? (nodeResponse as Http2ServerResponse)
+        : undefined;
+    const closeEventListener = () => {
       if (!controller.signal.aborted) {
         Object.defineProperty(rawRequest, 'aborted', { value: true });
-        controller.abort(nodeResponse.errored ?? undefined);
+        controller.abort(
+          (http2Response ? http2Response.stream.errored : nodeResponse.errored) ?? undefined,
+        );
       }
     };
-
-    nodeResponse.once('error', closeEventListener);
-    nodeResponse.once('close', closeEventListener);
-
-    nodeResponse.once('finish', () => {
-      nodeResponse.removeListener('close', closeEventListener);
-    });
+    if (http2Response) {
+      watchHttp2Response(http2Response, closeEventListener);
+      return controller.signal;
+    }
+    // The signal can be read after the response ended or the client left
+    if (nodeResponse.errored) {
+      closeEventListener();
+    } else if (nodeResponse.writableFinished) {
+      if (!nodeResponse.destroyed) {
+        nodeResponse.once('error', closeEventListener);
+      }
+    } else if (nodeResponse.destroyed) {
+      closeEventListener();
+    } else {
+      nodeResponse.once('error', closeEventListener);
+      nodeResponse.once('close', closeEventListener);
+      nodeResponse.once('finish', () => {
+        nodeResponse.removeListener('close', closeEventListener);
+      });
+    }
   }
+  return controller.signal;
+}
+
+function urlOfNodeRequest(nodeRequest: NodeRequest) {
+  return buildFullUrl(nodeRequest.raw || nodeRequest.req || nodeRequest);
+}
+
+const customAbortNodeRequestHooks: NodeRequestHooks = {
+  url: urlOfNodeRequest,
+  headers: normalizeNodeHeaders,
+  signal: (nodeRequest, nodeResponse) =>
+    createNodeRequestSignal(createCustomAbortControllerSignal(), nodeRequest, nodeResponse),
+};
+
+const nativeAbortNodeRequestHooks: NodeRequestHooks = {
+  url: urlOfNodeRequest,
+  headers: normalizeNodeHeaders,
+  signal: (nodeRequest, nodeResponse) =>
+    createNodeRequestSignal(new AbortController(), nodeRequest, nodeResponse),
+};
+
+let lastRequestClass: unknown;
+let lastCreateNodeRequest: CreateNodeRequest | undefined;
+
+export function normalizeNodeRequest(
+  nodeRequest: NodeRequest,
+  fetchAPI: FetchAPI,
+  nodeResponse?: NodeResponse,
+  __useCustomAbortCtrl?: boolean,
+): Request {
+  const rawRequest = nodeRequest.raw || nodeRequest.req || nodeRequest;
+  if (fetchAPI.Request !== lastRequestClass) {
+    lastRequestClass = fetchAPI.Request;
+    // A subclass inherits the factory, which would create an instance of its parent
+    lastCreateNodeRequest = Object.hasOwn(fetchAPI.Request, kCreateNodeRequest)
+      ? (fetchAPI.Request as any)[kCreateNodeRequest]
+      : undefined;
+  }
+  const createNodeRequest = lastCreateNodeRequest;
+  if (createNodeRequest !== undefined && !nodeRequest.query) {
+    const hooks = __useCustomAbortCtrl ? customAbortNodeRequestHooks : nativeAbortNodeRequestHooks;
+    const method = nodeRequest.method;
+    if (method === 'GET' || method === 'HEAD') {
+      return createNodeRequest(method, null, hooks, nodeRequest, nodeResponse);
+    }
+    const parsedBody = nodeRequest.body;
+    if (parsedBody == null || Object.keys(parsedBody).length === 0) {
+      return createNodeRequest(method, rawRequest, hooks, nodeRequest, nodeResponse);
+    }
+  }
+  let fullUrl = buildFullUrl(rawRequest);
+  if (nodeRequest.query) {
+    const url = new fetchAPI.URL(fullUrl);
+    for (const key in nodeRequest.query) {
+      url.searchParams.set(key, nodeRequest.query[key]);
+    }
+    fullUrl = url.toString();
+  }
+
+  const normalizedHeaders = normalizeNodeHeaders(nodeRequest);
+  const signal = createNodeRequestSignal(
+    __useCustomAbortCtrl ? createCustomAbortControllerSignal() : new AbortController(),
+    nodeRequest,
+    nodeResponse,
+  );
 
   if (nodeRequest.method === 'GET' || nodeRequest.method === 'HEAD') {
     return new fetchAPI.Request(fullUrl, {
       method: nodeRequest.method,
       headers: normalizedHeaders,
-      signal: controller.signal,
+      signal,
     });
   }
 
@@ -156,13 +268,13 @@ export function normalizeNodeRequest(
         method: nodeRequest.method || 'GET',
         headers: normalizedHeaders,
         body: maybeParsedBody,
-        signal: controller.signal,
+        signal,
       });
     }
     const request = new fetchAPI.Request(fullUrl, {
       method: nodeRequest.method || 'GET',
       headers: normalizedHeaders,
-      signal: controller.signal,
+      signal,
     });
     if (!request.headers.get('content-type')?.includes('json')) {
       request.headers.set('content-type', 'application/json; charset=utf-8');
@@ -200,7 +312,7 @@ export function normalizeNodeRequest(
     return new fetchAPI.Request(fullUrl, {
       method: nodeRequest.method,
       headers: normalizedHeaders,
-      signal: controller.signal,
+      signal,
       body: createNativeNodeRequestBodyStream(rawRequest as IncomingMessage, fetchAPI),
       // @ts-expect-error duplex is required for streamed bodies in some runtimes
       duplex: 'half',
@@ -211,7 +323,7 @@ export function normalizeNodeRequest(
   return new fetchAPI.Request(fullUrl, {
     method: nodeRequest.method,
     headers: normalizedHeaders,
-    signal: controller.signal,
+    signal,
     // @ts-expect-error - AsyncIterable is supported as body
     body: rawRequest,
     duplex: 'half',
@@ -405,12 +517,19 @@ export function discardUnreadNodeRequestBody(
   }
 }
 
+/** The ponyfill keeps a string or binary body as it is, so there is no source behind it. */
+function isBufferedByPonyfill(response: Response): boolean {
+  const { bodyType, _buffer } = response as { bodyType?: string; _buffer?: Uint8Array };
+  return bodyType === 'String' || _buffer != null;
+}
+
 function responseUsesNodeRequestBody(
   response: Response | undefined,
   rawRequest: IncomingMessage,
   fetchRequest?: Request,
 ): boolean {
-  if (!response) {
+  // Reading `body` of a buffered response would build a stream only for the checks below
+  if (!response || isBufferedByPonyfill(response)) {
     return false;
   }
   // Native + ponyfill: `new Response(request.body)` — same stream instance on both sides.
@@ -441,6 +560,31 @@ function responseUsesNodeRequestBody(
 function endResponse(serverResponse: NodeResponse) {
   // @ts-expect-error Avoid arguments adaptor trampoline https://v8.dev/blog/adaptor-frame
   serverResponse.end(null, null, null);
+}
+
+/**
+ * Send a whole body with one `end` call, so Node can write the head and the body together.
+ * A body that is larger than what the socket takes at once stays queued. The returned promise
+ * then waits until it is flushed, or until the client leaves.
+ */
+function endResponseWithBody(
+  serverResponse: NodeResponse,
+  body: string | Uint8Array,
+): Promise<void> | undefined {
+  serverResponse.end(body);
+  const isQueued = serverResponse.writableLength >= serverResponse.writableHighWaterMark;
+  if (!isQueued || serverResponse.destroyed) {
+    return;
+  }
+  return new Promise(resolve => {
+    const done = () => {
+      serverResponse.removeListener('finish', done);
+      serverResponse.removeListener('close', done);
+      resolve();
+    };
+    serverResponse.once('finish', done);
+    serverResponse.once('close', done);
+  });
 }
 
 function sendAsyncIterable(serverResponse: NodeResponse, asyncIterable: AsyncIterable<Uint8Array>) {
@@ -503,6 +647,27 @@ function safeWrite<TWritable extends Writable>(
   }
 }
 
+/**
+ * Cancel the body of a response that will not be sent, because the client left before it was ready.
+ * Nothing reads the body then, so this is the only signal its source gets to release what it holds.
+ */
+export function cancelUnsentResponseBody(fetchResponse: Response | undefined) {
+  if (!fetchResponse || isBufferedByPonyfill(fetchResponse)) {
+    return;
+  }
+  const fetchBody = fetchResponse.body;
+  if (isReadable(fetchBody)) {
+    fetchBody.destroy();
+  } else if (isReadableStream(fetchBody) && !fetchBody.locked) {
+    // Ignore cancel() failures (e.g. stream already closed/errored)
+    handleMaybePromise(
+      () => fetchBody.cancel(),
+      () => {},
+      () => {},
+    );
+  }
+}
+
 export function sendNodeResponse(
   fetchResponse: Response,
   serverResponse: NodeResponse,
@@ -515,6 +680,7 @@ export function sendNodeResponse(
   discardUnreadNodeRequestBody(nodeRequest, fetchResponse);
 
   if (serverResponse.closed || serverResponse.destroyed || serverResponse.writableEnded) {
+    cancelUnsentResponseBody(fetchResponse);
     return;
   }
   if (!fetchResponse) {
@@ -573,10 +739,7 @@ export function sendNodeResponse(
     const bodyString: string =
       // @ts-expect-error - bodyInit is a private property
       fetchResponse['bodyInit'];
-    return handleMaybePromise(
-      () => safeWrite(bodyString, serverResponse),
-      () => endResponse(serverResponse),
-    );
+    return endResponseWithBody(serverResponse, bodyString);
   }
 
   // Optimizations for node-fetch
@@ -584,10 +747,26 @@ export function sendNodeResponse(
     // @ts-expect-error - _buffer is a private property
     fetchResponse._buffer;
   if (bufOfRes) {
-    return handleMaybePromise(
-      () => safeWrite(bufOfRes, serverResponse),
-      () => endResponse(serverResponse),
-    );
+    return endResponseWithBody(serverResponse, bufOfRes);
+  }
+
+  // A ponyfill stream that nothing read yet can write its source straight to the response
+  const ponyfillBody = (
+    fetchResponse as {
+      generateBody?: () => {
+        _pipeSourceTo?: (
+          destination: NodeResponse,
+          beforeStart: (nodeRequest: NodeRequest) => void,
+          nodeRequest: NodeRequest,
+        ) => boolean;
+      } | null;
+    }
+  ).generateBody?.();
+  if (
+    ponyfillBody?._pipeSourceTo &&
+    ponyfillBody._pipeSourceTo(serverResponse, configureSocket, nodeRequest)
+  ) {
+    return;
   }
 
   // Other fetch implementations
@@ -601,10 +780,7 @@ export function sendNodeResponse(
     // @ts-expect-error - Uint8Array is a valid body type
     fetchBody[Symbol.toStringTag] === 'Uint8Array'
   ) {
-    return handleMaybePromise(
-      () => safeWrite(fetchBody, serverResponse),
-      () => endResponse(serverResponse),
-    );
+    return endResponseWithBody(serverResponse, fetchBody as unknown as Uint8Array);
   }
 
   configureSocket(nodeRequest);
@@ -869,6 +1045,17 @@ export function ensureDisposableStackRegisteredForTerminateEvents(
   }
 }
 
+let kMaxEventTargetListeners: symbol | null | undefined;
+
+/** Looked up once, and not before a signal is needed, because other runtimes import this file. */
+function getMaxEventTargetListenersKey(): symbol | null {
+  if (kMaxEventTargetListeners === undefined) {
+    const nodeEvents: any = globalThis.process?.getBuiltinModule?.('node:events');
+    kMaxEventTargetListeners = (nodeEvents?.kMaxEventTargetListeners as symbol) ?? null;
+  }
+  return kMaxEventTargetListeners;
+}
+
 class CustomAbortControllerSignal extends EventTarget implements AbortSignal, AbortController {
   aborted = false;
   private _onabort: ((this: AbortSignal, ev: Event) => any) | null = null;
@@ -876,12 +1063,10 @@ class CustomAbortControllerSignal extends EventTarget implements AbortSignal, Ab
 
   constructor() {
     super();
-    const nodeEvents: typeof import('node:events') =
-      globalThis.process?.getBuiltinModule?.('node:events');
-    // @ts-expect-error - We know kMaxEventTargetListeners is available in node:events
-    if (nodeEvents?.kMaxEventTargetListeners) {
-      // @ts-expect-error - See https://github.com/nodejs/node/pull/55816/files#diff-03bd4f07a1006cb0daaddced702858751b20f5ab7681cb0719c1b1d80d6ca05cR31
-      this[nodeEvents.kMaxEventTargetListeners] = 0;
+    const maxListenersKey = getMaxEventTargetListenersKey();
+    if (maxListenersKey) {
+      // See https://github.com/nodejs/node/pull/55816/files#diff-03bd4f07a1006cb0daaddced702858751b20f5ab7681cb0719c1b1d80d6ca05cR31
+      (this as any)[maxListenersKey] = 0;
     }
   }
 
@@ -952,27 +1137,33 @@ class CustomAbortControllerSignal extends EventTarget implements AbortSignal, Ab
   }
 }
 
+function isDependantSignalsKey(prop: string | symbol) {
+  return typeof prop === 'symbol' && !!prop.description?.includes('kDependantSignals');
+}
+
+const customAbortControllerSignalHandler: ProxyHandler<CustomAbortControllerSignal> = {
+  get(target, prop, receiver) {
+    if (isDependantSignalsKey(prop)) {
+      const nativeCtrl = target.ensureNativeCtrl();
+      return Reflect.get(nativeCtrl.signal, prop, nativeCtrl.signal);
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+  set(target, prop, value, receiver) {
+    if (isDependantSignalsKey(prop)) {
+      const nativeCtrl = target.ensureNativeCtrl();
+      return Reflect.set(nativeCtrl.signal, prop, value, nativeCtrl.signal);
+    }
+    return Reflect.set(target, prop, value, receiver);
+  },
+  getPrototypeOf() {
+    return AbortSignal.prototype;
+  },
+};
+
 export function createCustomAbortControllerSignal() {
   if (globalThis.Bun || globalThis.Deno) {
     return new AbortController();
   }
-  return new Proxy(new CustomAbortControllerSignal(), {
-    get(target, prop: keyof CustomAbortControllerSignal, receiver) {
-      if (prop.toString().includes('kDependantSignals')) {
-        const nativeCtrl = target.ensureNativeCtrl();
-        return Reflect.get(nativeCtrl.signal, prop, nativeCtrl.signal);
-      }
-      return Reflect.get(target, prop, receiver);
-    },
-    set(target, prop: keyof CustomAbortControllerSignal, value, receiver) {
-      if (prop.toString().includes('kDependantSignals')) {
-        const nativeCtrl = target.ensureNativeCtrl();
-        return Reflect.set(nativeCtrl.signal, prop, value, nativeCtrl.signal);
-      }
-      return Reflect.set(target, prop, value, receiver);
-    },
-    getPrototypeOf() {
-      return AbortSignal.prototype;
-    },
-  });
+  return new Proxy(new CustomAbortControllerSignal(), customAbortControllerSignalHandler);
 }

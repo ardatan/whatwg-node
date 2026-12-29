@@ -90,6 +90,41 @@ export class PonyfillFormData implements FormData {
   }
 }
 
+/**
+ * HTML `multipart/form-data` replaces CR, LF and `"` in field names and filenames.
+ * https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#multipart-form-data
+ */
+export function escapeFormDataName(name: string): string {
+  return name.replace(/\n/g, '%0A').replace(/\r/g, '%0D').replace(/"/g, '%22');
+}
+
+/** Reverse the `%0A`, `%0D` and `%22` escapes written by {@link escapeFormDataName}. */
+export function unescapeFormDataName(name: string): string {
+  return name.replace(/%0A/gi, '\n').replace(/%0D/gi, '\r').replace(/%22/g, '"');
+}
+
+/** Field names normalize bare CR/LF to CRLF before escaping, matching the HTML form encoding steps. */
+function escapeFormDataFieldName(name: string): string {
+  return escapeFormDataName(name.replace(/\r?\n|\r/g, '\r\n'));
+}
+
+/**
+ * File API drops a Blob type that contains characters outside U+0020 to U+007E.
+ * An empty or dropped type is written as `application/octet-stream`.
+ */
+function getMultipartContentType(type: string | undefined): string {
+  if (!type) {
+    return 'application/octet-stream';
+  }
+  for (let i = 0; i < type.length; i++) {
+    const code = type.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) {
+      return 'application/octet-stream';
+    }
+  }
+  return type;
+}
+
 export function getStreamFromFormData(
   formData: FormData,
   boundary = '---',
@@ -110,18 +145,24 @@ export function getStreamFromFormData(
     if (value) {
       const [key, blobOrString] = value;
       if (typeof blobOrString === 'string') {
-        controller.enqueue(Buffer.from(`Content-Disposition: form-data; name="${key}"\r\n\r\n`));
+        controller.enqueue(
+          Buffer.from(
+            `Content-Disposition: form-data; name="${escapeFormDataFieldName(key)}"\r\n\r\n`,
+          ),
+        );
         controller.enqueue(Buffer.from(blobOrString));
       } else {
         let filenamePart = '';
         if (blobOrString.name) {
-          filenamePart = `; filename="${blobOrString.name}"`;
+          filenamePart = `; filename="${escapeFormDataName(blobOrString.name)}"`;
         }
         controller.enqueue(
-          Buffer.from(`Content-Disposition: form-data; name="${key}"${filenamePart}\r\n`),
+          Buffer.from(
+            `Content-Disposition: form-data; name="${escapeFormDataFieldName(key)}"${filenamePart}\r\n`,
+          ),
         );
         controller.enqueue(
-          Buffer.from(`Content-Type: ${blobOrString.type || 'application/octet-stream'}\r\n\r\n`),
+          Buffer.from(`Content-Type: ${getMultipartContentType(blobOrString.type)}\r\n\r\n`),
         );
         const entryStream = blobOrString.stream();
         currentAsyncIterator = entryStream[Symbol.asyncIterator]();

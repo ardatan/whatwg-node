@@ -3,9 +3,11 @@ import { globalAgent as httpGlobalAgent } from 'node:http';
 import { globalAgent as httpsGlobalAgent } from 'node:https';
 import { setTimeout } from 'node:timers/promises';
 import type { Dispatcher } from 'undici';
-import { afterAll, afterEach, describe } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, describe } from '@jest/globals';
 import { patchSymbols } from '@whatwg-node/disposablestack';
 import { createFetch } from '@whatwg-node/fetch';
+import { closeUndiciTransport } from '../../node-fetch/src/fetchUndici';
+import { ENABLE_UNDICI_TRANSPORT, getUndici } from '../../node-fetch/src/getUndici';
 import { createServerAdapter } from '../src/createServerAdapter';
 import { FetchAPI } from '../src/types';
 
@@ -22,6 +24,24 @@ export function runTestsForEachFetchImpl(
   opts: { noNativeFetch?: boolean } = {},
 ) {
   describeIf(!globalThis.Deno)('Ponyfill', () => {
+    describeIf(!globalThis.Bun)('undici', () => {
+      beforeAll(() => {
+        if (!getUndici()) {
+          throw new Error('undici could not be loaded');
+        }
+        enableUndiciTransport();
+      });
+      afterAll(disableUndiciTransport);
+      const fetchAPI = createFetch({ skipPonyfill: false });
+      callback('undici', {
+        fetchAPI,
+        createServerAdapter: (baseObj: any, opts?: any) =>
+          createServerAdapter(baseObj, {
+            fetchAPI,
+            ...opts,
+          }),
+      });
+    });
     describe('node-http', () => {
       afterAll(() => {
         httpGlobalAgent.destroy();
@@ -68,4 +88,17 @@ export function runTestsForEachFetchImpl(
   afterEach(() => {
     globalThis?.gc?.();
   });
+}
+
+export function enableUndiciTransport() {
+  (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT] = true;
+}
+
+export async function disableUndiciTransport() {
+  delete (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT];
+  await closeUndiciTransport();
+  if (process.env.LEAK_TEST) {
+    // undici keeps a shared 500 ms timer until its next tick after the last connection.
+    await setTimeout(600);
+  }
 }

@@ -11,11 +11,11 @@
     "@e2e/shared-scripts": "0.0.0"
   },
   "devDependencies": {
-    "@pulumi/cloudflare": "6.23.3",
-    "@pulumi/pulumi": "^3.265.0",
+    "@pulumi/cloudflare": "6.25.0",
+    "@pulumi/pulumi": "^3.280.0",
     "ts-node": "10.9.2",
     "tsconfig-paths": "4.2.0",
     "typescript": "npm:@typescript/typescript6@6.0.2",
-    "wrangler": "4.160.0"
+    "wrangler": "4.177.0"
   }
 }

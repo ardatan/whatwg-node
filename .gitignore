@@ -87,3 +87,5 @@ test/web-platform-tests/wpt/_venv3/
 test/web-platform-tests/wpt/MANIFEST.json
 test/web-platform-tests/wpt/.manifest_cache/
 test/web-platform-tests/hosts.local
+
+benchmarks/compare/results/

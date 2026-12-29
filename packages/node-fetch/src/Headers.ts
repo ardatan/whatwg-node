@@ -7,13 +7,48 @@ export function isHeadersLike(headers: any): headers is Headers {
   return headers?.get && headers?.forEach;
 }
 
+/** A copy of a record that keeps a null prototype, so names like `__proto__` stay own properties. */
+export function copyHeadersRecord(record: Record<string, string>): Record<string, string> {
+  if (Object.getPrototypeOf(record) === null) {
+    return Object.assign(Object.create(null), record);
+  }
+  return { ...record };
+}
+
 export class PonyfillHeaders implements Headers {
   private _map: Map<string, string> | undefined;
-  private objectNormalizedKeysOfHeadersInit: string[] = [];
-  private objectOriginalKeysOfHeadersInit: string[] = [];
-  private _setCookies?: string[];
+  // Created on the first lookup that has to search the record
+  private objectNormalizedKeysOfHeadersInit: string[] | undefined;
+  private objectOriginalKeysOfHeadersInit: string[] | undefined;
+  private _setCookies?: string[] | undefined;
+  private ownsHeadersInit = false;
+  private sharesMap = false;
 
-  constructor(private headersInit?: PonyfillHeadersInit) {}
+  constructor(private headersInit?: PonyfillHeadersInit) {
+    if (headersInit instanceof PonyfillHeaders) {
+      // Take over the state instead of wrapping the instance, so an unread record stays a record
+      this.headersInit = headersInit.headersInit;
+      this._map = headersInit._map;
+      this._setCookies = headersInit._setCookies && [...headersInit._setCookies];
+      // Both instances share the record and the map now, so the next write on either of them copies it
+      headersInit.ownsHeadersInit = false;
+      if (this._map) {
+        this.sharesMap = headersInit.sharesMap = true;
+      }
+    } else if (!Array.isArray(headersInit) && isHeadersLike(headersInit)) {
+      // Read it now, because the caller can still change it
+      this.getMap();
+    }
+  }
+
+  /**
+   * Lets the next `set` write into the record without copying it. Only for a record that was made
+   * for this instance and that nobody else holds.
+   * @internal
+   */
+  _markHeadersInitOwned() {
+    this.ownsHeadersInit = true;
+  }
 
   // perf: we don't need to build `this.map` for Requests, as we can access the headers directly
   private _get(key: string) {
@@ -52,17 +87,19 @@ export class PonyfillHeaders implements Headers {
         return initValue;
       }
 
-      if (!this.objectNormalizedKeysOfHeadersInit.length) {
-        Object.keys(this.headersInit).forEach(k => {
-          this.objectOriginalKeysOfHeadersInit.push(k);
-          this.objectNormalizedKeysOfHeadersInit.push(k.toLowerCase());
-        });
+      let normalizedKeys = this.objectNormalizedKeysOfHeadersInit;
+      let originalKeys = this.objectOriginalKeysOfHeadersInit;
+      if (!normalizedKeys?.length || !originalKeys) {
+        originalKeys = this.objectOriginalKeysOfHeadersInit = Object.keys(this.headersInit);
+        normalizedKeys = this.objectNormalizedKeysOfHeadersInit = originalKeys.map(k =>
+          k.toLowerCase(),
+        );
       }
-      const index = this.objectNormalizedKeysOfHeadersInit.indexOf(normalized);
+      const index = normalizedKeys.indexOf(normalized);
       if (index === -1) {
         return null;
       }
-      const originalKey = this.objectOriginalKeysOfHeadersInit[index];
+      const originalKey = originalKeys[index];
       return this.headersInit[originalKey];
     }
   }
@@ -136,6 +173,15 @@ export class PonyfillHeaders implements Headers {
     return this._map;
   }
 
+  private getWritableMap() {
+    const map = this.getMap();
+    if (this.sharesMap) {
+      this.sharesMap = false;
+      return (this._map = new Map(map));
+    }
+    return map;
+  }
+
   // A sequence can repeat a name, so it is iterated through the map, which combines the values
   private buildMapForSequence() {
     if (!this._map && Array.isArray(this.headersInit)) {
@@ -152,9 +198,10 @@ export class PonyfillHeaders implements Headers {
       this._setCookies.push(value);
       return;
     }
-    const existingValue = this.getMap().get(key);
+    const map = this.getWritableMap();
+    const existingValue = map.get(key);
     const finalValue = existingValue === undefined ? value : `${existingValue}, ${value}`;
-    this.getMap().set(key, finalValue);
+    map.set(key, finalValue);
   }
 
   get(name: string): string | null {
@@ -170,7 +217,7 @@ export class PonyfillHeaders implements Headers {
   has(name: string): boolean {
     const key = name.toLowerCase();
     if (key === 'set-cookie') {
-      return !!this._setCookies?.length;
+      return this.getSetCookie().length > 0;
     }
     return this._get(name) !== null;
   }
@@ -185,15 +232,24 @@ export class PonyfillHeaders implements Headers {
     }
     // A sequence can repeat a name, so it goes through the map
     if (!this._map && this.headersInit != null && !Array.isArray(this.headersInit)) {
-      if (isHeadersLike(this.headersInit)) {
-        this.headersInit.set(key, value);
-        return;
-      } else {
+      // `headersInit` belongs to the caller, who can use it again for another request or response.
+      // A `Headers` instance is read into the map, a record is copied once before the first write.
+      if (!isHeadersLike(this.headersInit)) {
+        if (!this.ownsHeadersInit) {
+          this.headersInit = copyHeadersRecord(this.headersInit);
+          this.ownsHeadersInit = true;
+        }
+        // The record can have the same name in another case
+        for (const existingKey in this.headersInit) {
+          if (existingKey !== key && existingKey.toLowerCase() === key) {
+            delete this.headersInit[existingKey];
+          }
+        }
         this.headersInit[key] = value;
         return;
       }
     }
-    this.getMap().set(key, value);
+    this.getWritableMap().set(key, value);
   }
 
   delete(name: string): void {
@@ -204,7 +260,7 @@ export class PonyfillHeaders implements Headers {
       this._setCookies = [];
       return;
     }
-    this.getMap().delete(key);
+    this.getWritableMap().delete(key);
   }
 
   // Fetch iterates the result of "sort and combine": names ascending by byte order.

@@ -84,4 +84,24 @@ describe('getCookieString helper', () => {
       }),
     ).toBe(`foo=bar; HttpOnly`);
   });
+
+  for (const [property, value] of [
+    ['name', 'foo; Domain=example.com; x'],
+    ['name', 'foo=bar'],
+    ['name', 'foo\r\nx'],
+    ['domain', 'example.com; Path=/'],
+    ['domain', 'example.com\n'],
+    ['path', '/foo; Domain=example.com'],
+    ['path', '/foo\0'],
+  ] as const) {
+    it(`should reject ${JSON.stringify(value)} as ${property}`, () => {
+      expect(() => getCookieString({ ...baseOptions, [property]: value })).toThrow(
+        `Cookie ${property} contains invalid characters: ${JSON.stringify(value)}`,
+      );
+    });
+  }
+
+  it('should encode a semicolon in the value', () => {
+    expect(getCookieString({ ...baseOptions, value: 'a; b' })).toBe('foo=a%3B%20b');
+  });
 });
