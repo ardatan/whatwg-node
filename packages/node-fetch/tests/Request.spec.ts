@@ -137,6 +137,14 @@ describe('Request', () => {
     expect(copy.headers.get('content-length')).toBeNull();
   });
 
+  it('should not inherit a body when an empty method falls back to GET', () => {
+    const original = new PonyfillRequest('http://a', { method: 'POST', body: 'payload' });
+    const copy = new PonyfillRequest(original, { method: '' });
+    expect(copy.method).toBe('GET');
+    expect(copy.body).toBeNull();
+    expect(copy.headers.get('content-length')).toBeNull();
+  });
+
   it('should not share headers with the input request', () => {
     const original = new PonyfillRequest('http://a', { headers: { 'x-test': '1' } });
     const copy = new PonyfillRequest(original, { method: 'PUT' });

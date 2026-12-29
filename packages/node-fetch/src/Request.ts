@@ -138,7 +138,7 @@ export class PonyfillRequest<TJSON = any> extends PonyfillBody<TJSON> implements
         mergedInit['referrerPolicy'] = options.referrerPolicy;
         const inputBody = bodyInit;
         const initBody = options.body;
-        const method = (mergedInit['method'] as string | undefined)?.toUpperCase();
+        const method = (mergedInit['method'] as string | undefined)?.toUpperCase() || 'GET';
         if (initBody != null) {
           bodyInit = initBody;
         } else if (method === 'GET' || method === 'HEAD') {
