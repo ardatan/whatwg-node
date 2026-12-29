@@ -79,7 +79,9 @@ created with the same options as above. Proxy settings are then applied by this 
 supports `http:` and `https:` proxies. If the global dispatcher is anything else, for example the
 proxy agent that `NODE_USE_ENV_PROXY` installs or a dispatcher set by the application, that shared
 dispatcher is reused as it is. Its own proxy, TLS and timeout settings then apply, and it is never
-closed by this package.
+closed by this package. When the global agent of `node:http` or `node:https` has connection options
+such as `crl`, requests for that protocol go through `node:http` instead, so those options still
+apply.
 
 `node:http` is still used when no `undici` 7 or later is installed and Node.js has no bundled one of
 that version, when the global dispatcher comes from `undici` 6, when a request has its own `agent`,

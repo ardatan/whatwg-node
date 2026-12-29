@@ -250,6 +250,24 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('bundled undici', () => {
     }
   });
 
+  it('leaves requests to node:http when the shared dispatcher cannot apply agent options', async () => {
+    const shared = {
+      dispatch: jest.fn(() => true),
+      close: jest.fn(async () => {}),
+      destroy: jest.fn(async () => {}),
+    };
+    globals[SLOT] = shared;
+    const previous = https.globalAgent;
+    https.globalAgent = new https.Agent({ ca });
+    try {
+      expect(await get(getBundledUndici()!, secureUrl())).toBe('secure origin');
+      expect(shared.dispatch).not.toHaveBeenCalled();
+    } finally {
+      https.globalAgent.destroy();
+      https.globalAgent = previous;
+    }
+  });
+
   it('sends http requests through HTTP_PROXY', async () => {
     process.env.HTTP_PROXY = proxyUrl;
     expect(await get(getBundledUndici()!, url())).toBe('origin');

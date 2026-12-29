@@ -78,6 +78,17 @@ export function hasCustomGlobalAgent(protocol: string): boolean {
   );
 }
 
+function hasConnectionOptions(protocol: string): boolean {
+  const agent = protocol === 'https:' ? https.globalAgent : http.globalAgent;
+  const options = (agent as unknown as GlobalAgent).options;
+  for (const name in options) {
+    if (options[name] != null && !POOL_OPTIONS.has(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function readProxy(env: ProxyEnv, name: string): string {
   return env[name.toLowerCase()] || env[name] || '';
 }
@@ -295,6 +306,10 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
   undici: UndiciTransport,
   fetchRequest: PonyfillRequest<TRequestJSON>,
 ): Promise<PonyfillResponse<TResponseJSON>> {
+  if ('shared' in undici && hasConnectionOptions(fetchRequest.parsedUrl.protocol)) {
+    // The shared dispatcher cannot apply options such as `crl` of the global agent.
+    return fetchNodeHttp(fetchRequest);
+  }
   return new Promise((resolve, reject) => {
     const signal = fetchRequest._signal || undefined;
     if (signal?.aborted) {
