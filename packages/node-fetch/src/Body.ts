@@ -55,7 +55,7 @@ export class PonyfillBody<TJSON = any> implements Body {
 
   constructor(
     private bodyInit: BodyPonyfillInit | null,
-    private options: PonyfillBodyOptions = NO_OPTIONS,
+    protected options: PonyfillBodyOptions = NO_OPTIONS,
   ) {
     this._signal = options.signal;
     // Fill the fields directly, so a body needs no intermediate object
@@ -143,6 +143,12 @@ export class PonyfillBody<TJSON = any> implements Body {
   private _bodyProxyReadable: Readable | null = null;
   private _buffer?: Buffer<ArrayBuffer> | undefined;
   _signal?: AbortSignal | undefined;
+
+  /** Fills `contentType` and `contentLength` when they were left for later. */
+  protected _loadDeferredContentHeaders() {}
+
+  /** Creates `_signal` when it was left for later. */
+  _loadDeferredSignal() {}
 
   private generateBody(): PonyfillReadableStream<Uint8Array> | null {
     if (this._generatedBody?.readable?.destroyed && this._buffer) {
@@ -307,6 +313,7 @@ export class PonyfillBody<TJSON = any> implements Body {
     if (this._blob) {
       return fakePromise(this._blob);
     }
+    this._loadDeferredContentHeaders();
     if (this.bodyType === BodyInitType.String) {
       this._text = this.bodyInit as string;
       this._blob = new PonyfillBlob([this._text], {
@@ -358,6 +365,7 @@ export class PonyfillBody<TJSON = any> implements Body {
       ...this.options.formDataLimits,
       ...opts?.formDataLimits,
     };
+    this._loadDeferredContentHeaders();
     const decodeMultipartNames = isMultipartFormData(this.contentType);
     return new Promise((resolve, reject) => {
       const stream = this.body?.readable;
@@ -389,6 +397,7 @@ export class PonyfillBody<TJSON = any> implements Body {
         defCharset: 'utf-8',
       });
 
+      this._loadDeferredSignal();
       if (this._signal) {
         addAbortSignal(this._signal, bb);
       }
