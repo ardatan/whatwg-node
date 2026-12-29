@@ -95,6 +95,24 @@ describeTerminate('disposeOnProcessTerminate', () => {
     });
   });
 
+  it('disposes a stack registered during a single-signal shutdown', async () => {
+    expect(await runChild('late-stack-single-signal')).toEqual({
+      code: null,
+      signal: 'SIGTERM',
+      output: ['disposed stack', 'disposed late'],
+    });
+  });
+
+  for (const mode of ['ponyfill-disposal', 'overlapping-disposal']) {
+    it(`waits for every disposal call on a ponyfill-like stack (${mode})`, async () => {
+      expect(await runChild(mode)).toEqual({
+        code: null,
+        signal: 'SIGTERM',
+        output: ['disposed B', 'disposed A'],
+      });
+    });
+  }
+
   it('shares one handler between copies of the package', async () => {
     const result = await runChild('duplicate-copy');
     expect(result.signal).toBe('SIGTERM');

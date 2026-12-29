@@ -51,6 +51,9 @@ function createStack(name, delay = 20) {
       createStack('late', 250);
       setTimeout(() => process.kill(process.pid, 'SIGINT'), 10);
     }
+    if (mode === 'late-stack-single-signal' && name === 'stack') {
+      createStack('late', 50);
+    }
     await new Promise(resolve => setTimeout(resolve, delay));
     log(`disposed ${name}`);
     if (mode === 'dispose-fails') {
@@ -71,11 +74,49 @@ function appHandler() {
 if (mode === 'once-before') process.once(signal, appHandler);
 if (mode === 'on-before') process.on(signal, appHandler);
 
+// Behaves like the ponyfill, where overlapping calls run the remaining callbacks side by side.
+class PonyfillLikeStack {
+  callbacks = [];
+  get disposed() {
+    return this.callbacks.length === 0;
+  }
+  defer(fn) {
+    this.callbacks.push(fn);
+  }
+  disposeAsync() {
+    return this[asyncDispose]();
+  }
+  async [asyncDispose]() {
+    while (this.callbacks.length) {
+      await this.callbacks.pop()();
+    }
+  }
+}
+
+function createPonyfillLikeStack() {
+  const stack = new PonyfillLikeStack();
+  register(stack);
+  stack.defer(async () => {
+    await new Promise(resolve => setTimeout(resolve, 120));
+    log('disposed A');
+  });
+  stack.defer(async () => {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    log('disposed B');
+  });
+  stack.disposeAsync();
+  if (mode === 'overlapping-disposal') stack.disposeAsync();
+  return stack;
+}
+
 const inFlight = mode === 'in-flight' || mode === 'in-flight-symbol';
-const stack = createStack(
-  'stack',
-  mode === 'second-signal' || mode === 'late-stack' || inFlight ? 100 : 20,
-);
+const stack =
+  mode === 'overlapping-disposal' || mode === 'ponyfill-disposal'
+    ? createPonyfillLikeStack()
+    : createStack(
+        'stack',
+        mode === 'second-signal' || mode === 'late-stack' || inFlight ? 100 : 20,
+      );
 
 if (mode === 'once-after') process.once(signal, appHandler);
 if (mode === 'prepend-once-after') process.prependOnceListener(signal, appHandler);

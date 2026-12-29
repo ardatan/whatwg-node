@@ -12,12 +12,12 @@ interface TerminateSignalState {
 const kRegisterDisposableStack = Symbol.for('@whatwg-node/server/registerDisposableStack');
 
 /**
- * Remembers the first disposal of a stack. `disposed` turns true before the cleanup finishes, and
- * calling `disposeAsync()` again does not wait for that cleanup.
+ * Remembers every disposal call on a stack. `disposed` can turn true before the cleanup finishes,
+ * and the ponyfill runs overlapping calls side by side.
  */
-function trackDisposal(stack: AsyncDisposableStack): () => unknown {
+function trackDisposal(stack: AsyncDisposableStack): () => Promise<void> {
   let started = false;
-  let disposal: unknown;
+  let disposal: Promise<unknown> | undefined;
   const asyncDispose = Symbol.asyncDispose || Symbol.for('asyncDispose');
   const methods = stack as any;
   for (const key of ['disposeAsync', asyncDispose]) {
@@ -26,37 +26,39 @@ function trackDisposal(stack: AsyncDisposableStack): () => unknown {
       continue;
     }
     const tracked = function (this: AsyncDisposableStack) {
-      if (this !== stack || started) {
+      if (this !== stack) {
         return original.call(this);
       }
       started = true;
-      try {
-        disposal = original.call(this);
-      } catch (error) {
-        disposal = Promise.reject(error);
-        (disposal as Promise<unknown>).catch(() => {});
-        throw error;
-      }
-      return disposal;
+      const result = original.call(this);
+      const settled = Promise.resolve(result).catch(() => {});
+      disposal = disposal ? Promise.all([disposal, settled]) : settled;
+      return result;
     };
     Object.defineProperty(stack, key, { value: tracked, writable: true, configurable: true });
   }
-  return () => {
+  return async () => {
     if (!started && !stack.disposed) {
       try {
         stack.disposeAsync();
       } catch {}
     }
-    return disposal;
+    let current: Promise<unknown> | undefined;
+    while (disposal !== current) {
+      current = disposal;
+      await current;
+    }
   };
 }
 
 function createTerminateRegistry(proc: NodeJS.Process) {
-  const disposableStacks = new Map<AsyncDisposableStack, () => unknown>();
+  const disposableStacks = new Map<AsyncDisposableStack, () => Promise<void>>();
   let disposal: Promise<unknown> | undefined;
 
   function disposeAll() {
-    const current = Promise.allSettled([...disposableStacks.values()].map(dispose => dispose()));
+    const disposers = [...disposableStacks.values()];
+    disposableStacks.clear();
+    const current = Promise.allSettled(disposers.map(dispose => dispose()));
     // A second signal must wait for the disposal the first one started.
     disposal = disposal ? Promise.all([disposal, current]) : current;
     return disposal;
@@ -66,11 +68,14 @@ function createTerminateRegistry(proc: NodeJS.Process) {
     let current = disposeAll();
     while (true) {
       await current;
-      // Another signal may have started disposing stacks registered in the meantime.
-      if (disposal === current) {
+      // Stacks registered during the wait are disposed too.
+      if (disposableStacks.size > 0) {
+        current = disposeAll();
+      } else if (disposal !== current) {
+        current = disposal!;
+      } else {
         return;
       }
-      current = disposal!;
     }
   }
 
