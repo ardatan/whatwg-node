@@ -94,6 +94,7 @@ function readProxy(env: ProxyEnv, name: string): string {
 }
 
 interface Transport {
+  undici: UndiciModule;
   dispatcher: UndiciDispatcher;
   agent: http.Agent;
   proxy: string;
@@ -138,6 +139,7 @@ function getTransport(undici: UndiciModule, protocol: 'http:' | 'https:'): Trans
   const previous = transports[protocol];
   if (
     previous &&
+    previous.undici === undici &&
     previous.agent === agent &&
     previous.proxy === proxy &&
     previous.noProxy === noProxy &&
@@ -182,6 +184,7 @@ function getTransport(undici: UndiciModule, protocol: 'http:' | 'https:'): Trans
           noProxy,
         });
   const transport: Transport = {
+    undici,
     dispatcher,
     agent,
     proxy,

@@ -23,7 +23,13 @@ function normalizeHost(host: string): string {
   return stripBrackets(host.toLowerCase()).replace(/\.$/, '');
 }
 
-/** Matches hosts the way the `EnvHttpProxyAgent` of undici does. */
+/** The default connection timeout of undici. */
+const CONNECT_TIMEOUT = 10_000;
+
+/**
+ * Matches hosts the way the `EnvHttpProxyAgent` of undici 8 does. A `*.example.com` entry
+ * covers only subdomains, as it does in the agents of Node.
+ */
 function createBypass(noProxy: string): (url: URL) => boolean {
   const entries = noProxy
     .split(/[,\s]/)
@@ -99,7 +105,9 @@ export function createBundledProxyDispatcher(
       : undefined;
   const bypass = createBypass(noProxy);
   const direct = new Agent(options);
+  // As in Node and undici, the connection to the proxy itself uses the default options.
   const { connect, localAddress: _localAddress, ...rest } = options;
+  const pending = new Set<(error: Error) => void>();
 
   const forward = new Agent({ ...rest, allowH2: false });
   const tunnel = new Agent({
@@ -120,32 +128,70 @@ export function createBundledProxyDispatcher(
           ...(authorization ? { 'proxy-authorization': authorization } : {}),
         },
       });
-      request.once('error', callback);
+      let secure: tls.TLSSocket | undefined;
+      let settled = false;
+      const settle = () => {
+        settled = true;
+        clearTimeout(timer);
+        pending.delete(fail);
+      };
+      const fail = (error: Error) => {
+        if (settled) {
+          return;
+        }
+        settle();
+        request.destroy();
+        secure?.destroy();
+        callback(error);
+      };
+      const timer = setTimeout(
+        () => fail(new Error(`Connect Timeout Error (attempted address: ${target})`)),
+        CONNECT_TIMEOUT,
+      );
+      timer.unref();
+      pending.add(fail);
+      request.on('error', fail);
       request.once('connect', (response, socket, head) => {
+        if (settled) {
+          socket.destroy();
+          return;
+        }
         if (response.statusCode !== 200) {
           socket.destroy();
-          callback(
-            new Error(`Proxy response (${response.statusCode}) !== 200 when HTTP Tunneling`),
-          );
+          fail(new Error(`Proxy response (${response.statusCode}) !== 200 when HTTP Tunneling`));
           return;
         }
         if (head.length) {
           socket.unshift(head);
         }
         const name = servername || (connect.servername as string | undefined) || hostname;
-        const secure = tls.connect({
-          ...(connect as tls.ConnectionOptions),
-          socket,
-          host: hostname,
-          ...(isIP(name) ? {} : { servername: name }),
-          ALPNProtocols: ['http/1.1', 'h2'],
-        });
-        const onError = (error: Error) => callback(error);
-        secure.once('error', onError);
-        secure.once('secureConnect', () => {
-          secure.off('error', onError);
-          secure.setNoDelay(true);
-          callback(null, secure);
+        let tlsSocket: tls.TLSSocket;
+        try {
+          tlsSocket = tls.connect({
+            ...(connect as tls.ConnectionOptions),
+            socket,
+            host: hostname,
+            ...(isIP(name) ? {} : { servername: name }),
+            ALPNProtocols: ['http/1.1', 'h2'],
+          });
+        } catch (error) {
+          socket.destroy();
+          fail(error as Error);
+          return;
+        }
+        secure = tlsSocket;
+        const onClose = () => fail(new Error(`Connection to ${target} closed during TLS`));
+        tlsSocket.once('error', fail);
+        tlsSocket.once('close', onClose);
+        tlsSocket.once('secureConnect', () => {
+          tlsSocket.off('error', fail);
+          tlsSocket.off('close', onClose);
+          if (settled) {
+            return;
+          }
+          settle();
+          tlsSocket.setNoDelay(true);
+          callback(null, tlsSocket);
         });
       });
       request.end();
@@ -177,6 +223,9 @@ export function createBundledProxyDispatcher(
       await Promise.all(all.map(d => d.close()));
     },
     async destroy() {
+      for (const fail of pending) {
+        fail(new Error('The proxy connection was closed'));
+      }
       await Promise.all(all.map(d => d.destroy()));
     },
   };

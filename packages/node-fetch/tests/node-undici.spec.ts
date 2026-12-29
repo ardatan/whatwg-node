@@ -250,6 +250,48 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('bundled undici', () => {
     }
   });
 
+  it('follows a replacement of the global dispatcher', async () => {
+    const Agent = savedSlot.constructor;
+    const agent: UndiciDispatcher = new Agent();
+    const createShared = () => ({
+      dispatch: jest.fn(agent.dispatch.bind(agent)),
+      close: jest.fn(async () => {}),
+      destroy: jest.fn(async () => {}),
+    });
+    const first = createShared();
+    const second = createShared();
+    globals[SLOT] = first;
+    const cwd = jest.spyOn(process, 'cwd').mockReturnValue(tmpdir());
+    const entry = process.argv[1];
+    process.argv[1] = join(tmpdir(), 'app.js');
+    let loader!: typeof import('../src/getUndici');
+    try {
+      jest.isolateModules(() => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        loader = require('../src/getUndici');
+      });
+      const initial = loader.getUndici()!;
+      expect(initial).toEqual({ shared: first });
+      expect(await get(initial, url())).toBe('origin');
+      expect(loader.getUndici()).toBe(initial);
+
+      globals[SLOT] = second;
+      expect(await get(loader.getUndici()!, url())).toBe('origin');
+      expect(first.dispatch).toHaveBeenCalledTimes(1);
+      expect(second.dispatch).toHaveBeenCalledTimes(1);
+
+      globals[SLOT] = Object.assign(Object.create(savedSlot), { interceptors: {} });
+      expect(loader.getUndici()).toBeNull();
+
+      globals[SLOT] = savedSlot;
+      expect(loader.getUndici()).toEqual({ Agent });
+    } finally {
+      cwd.mockRestore();
+      process.argv[1] = entry!;
+      await agent.destroy();
+    }
+  });
+
   it('leaves requests to node:http when the shared dispatcher cannot apply agent options', async () => {
     const shared = {
       dispatch: jest.fn(() => true),
@@ -284,6 +326,31 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('bundled undici', () => {
     } finally {
       https.globalAgent.destroy();
       https.globalAgent = previous;
+    }
+  });
+
+  it('gives up on a proxy that does not answer CONNECT', async () => {
+    const silent = net.createServer(socket => {
+      tunnels.add(socket);
+      socket.on('error', () => socket.destroy());
+      socket.on('close', () => tunnels.delete(socket));
+    });
+    const silentPort = await listen(silent);
+    process.env.HTTPS_PROXY = `http://127.0.0.1:${silentPort}`;
+    const realSetTimeout = globalThis.setTimeout;
+    const spy = jest
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation(((callback: () => void, delay?: number, ...args: unknown[]) =>
+        realSetTimeout(callback, delay === 10_000 ? 50 : delay, ...args)) as any);
+    try {
+      await expect(get(getBundledUndici()!, secureUrl())).rejects.toThrow('Connect Timeout Error');
+    } finally {
+      spy.mockRestore();
+      for (const socket of tunnels) {
+        socket.destroy();
+      }
+      silent.close();
+      await once(silent, 'close');
     }
   });
 

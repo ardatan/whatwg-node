@@ -61,6 +61,8 @@ export function isUndiciTransportEnabled(): boolean {
 }
 
 let cached: UndiciTransport | null | undefined;
+let followsGlobalDispatcher = false;
+let globalDispatcher: unknown;
 
 /**
  * `undici` is optional and belongs to the application, so it is looked up from the
@@ -69,6 +71,9 @@ let cached: UndiciTransport | null | undefined;
  */
 export function getUndici(): UndiciTransport | null {
   if (cached !== undefined) {
+    if (followsGlobalDispatcher && readGlobalDispatcher() !== globalDispatcher) {
+      cached = loadBundledUndici();
+    }
     return cached;
   }
   cached = null;
@@ -102,13 +107,27 @@ export function getUndici(): UndiciTransport | null {
       // Not installed there, or a version without these modules.
     }
   }
-  cached ??= getBundledUndici();
+  if (cached === null) {
+    followsGlobalDispatcher = true;
+    cached = loadBundledUndici();
+  }
   return cached;
 }
 
 const GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.2');
 // On Node 26 this slot holds a wrapper that only speaks HTTP/1.1.
 const LEGACY_GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.1');
+
+function readGlobalDispatcher(): unknown {
+  const globals = globalThis as Record<symbol, unknown>;
+  return globals[GLOBAL_DISPATCHER] ?? globals[LEGACY_GLOBAL_DISPATCHER];
+}
+
+function loadBundledUndici(): UndiciTransport | null {
+  const undici = getBundledUndici();
+  globalDispatcher = readGlobalDispatcher();
+  return undici;
+}
 
 /** The undici that Node 24 and later ship, reached through the global dispatcher. */
 export function getBundledUndici(): UndiciTransport | null {
@@ -121,8 +140,7 @@ export function getBundledUndici(): UndiciTransport | null {
   if (typeof globalThis.Headers !== 'function') {
     return null;
   }
-  const globals = globalThis as Record<symbol, unknown>;
-  const dispatcher = (globals[GLOBAL_DISPATCHER] ?? globals[LEGACY_GLOBAL_DISPATCHER]) as
+  const dispatcher = readGlobalDispatcher() as
     (UndiciDispatcher & { constructor: DispatcherConstructor }) | undefined;
   // undici 6 uses another handler API and is the only one with this property.
   if (typeof dispatcher?.dispatch !== 'function' || 'interceptors' in dispatcher) {
