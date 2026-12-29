@@ -14,16 +14,16 @@
     "@e2e/shared-scripts": "0.0.0",
     "@e2e/shared-server": "0.0.157",
     "encoding": "0.1.14",
-    "next": "16.4.6",
+    "next": "16.5.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@pulumi/pulumi": "^3.265.0",
-    "@types/react": "19.3.0",
+    "@pulumi/pulumi": "^3.280.0",
+    "@types/react": "19.3.4",
     "esbuild": "0.28.2",
-    "eslint": "10.14.0",
-    "eslint-config-next": "16.4.6",
+    "eslint": "10.17.0",
+    "eslint-config-next": "16.5.3",
     "ts-node": "10.9.2",
     "tsconfig-paths": "4.2.0",
     "typescript": "npm:@typescript/typescript6@6.0.2"

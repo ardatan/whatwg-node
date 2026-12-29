@@ -1,5 +1,34 @@
 # @whatwg-node/node-fetch
 
+## 0.9.7
+
+### Patch Changes
+
+- [#3978](https://github.com/ardatan/whatwg-node/pull/3978)
+  [`5e9858f`](https://github.com/ardatan/whatwg-node/commit/5e9858f93cd28c1842a3c4ecc67deedc9c778063)
+  Thanks [@ardatan](https://github.com/ardatan)! - Create the boundary of a
+  `multipart/form-data` body with `crypto.randomUUID()` instead of
+  `Math.random()`. The length of the boundary stays the same for every body.
+
+## 0.9.6
+
+### Patch Changes
+
+- [#3965](https://github.com/ardatan/whatwg-node/pull/3965)
+  [`6930426`](https://github.com/ardatan/whatwg-node/commit/69304265a7587cad63974f090796bd1312a4f193)
+  Thanks [@ardatan](https://github.com/ardatan)! - Escape CR, LF and `"` in
+  multipart field names and filenames, and decode those sequences when parsing
+  `FormData`. A Blob type with characters outside printable ASCII is sent as
+  `application/octet-stream`.
+
+## 0.9.5
+
+### Patch Changes
+
+- [`84b2b61`](https://github.com/ardatan/whatwg-node/commit/84b2b618d0546672bae29dc64fb449692f511055)
+  Thanks [@ardatan](https://github.com/ardatan)! - Implement missing `chunks`,
+  `join` and `includes` methods for `IteratorObject`
+
 ## 0.9.4
 
 ### Patch Changes
@@ -228,6 +257,37 @@
   [`ba977d4`](https://github.com/ardatan/whatwg-node/commit/ba977d4b0227938aa76913d180730f8317b74a95)]:
   - @whatwg-node/disposablestack@0.1.0
   - @whatwg-node/promise-helpers@2.0.0
+
+## 0.8.9
+
+### Patch Changes
+
+- Republish through CI with provenance. There are no code changes.
+
+## 0.8.8
+
+### Patch Changes
+
+- Create the boundary of a `multipart/form-data` body with `crypto.randomUUID()` instead of
+  `Math.random()`. The length of the boundary is now the same for every body.
+- Follow redirects like the Fetch standard in the `node:http` transport:
+  - Stop after 20 redirects and reject with a `TypeError`.
+  - Do not send `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and `Host` to another
+    origin.
+  - Reject a redirect to another origin if its URL contains credentials.
+  - Reject a 307 or 308 redirect if the body is a stream, because it cannot be sent again.
+
+  **Behavior change:** a `POST` request that is redirected with 301 or 302, and any request other
+  than `GET` and `HEAD` that is redirected with 303, is now sent again as `GET` without a body.
+  Before, the method and the body were kept. Use 307 or 308 to keep them.
+
+## 0.8.7
+
+### Patch Changes
+
+- Escape CR, LF and `"` in multipart field names and filenames, and decode those
+  sequences when parsing `FormData`. A Blob type with characters outside printable
+  ASCII is sent as `application/octet-stream`.
 
 ## 0.8.6
 

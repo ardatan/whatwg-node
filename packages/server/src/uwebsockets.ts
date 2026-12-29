@@ -1,5 +1,6 @@
 import { fakePromise } from '@whatwg-node/promise-helpers';
 import type { FetchAPI } from './types.js';
+import { cancelUnsentResponseBody } from './utils.js';
 
 export interface UWSRequest {
   getMethod(): string;
@@ -297,7 +298,8 @@ export function getRequestFromUWSRequest({
           // Stream path so abort rejects with aborted/closed instead of parsing a partial body.
           return new fetchAPI.Request(url, {
             method: method || 'POST',
-            headers,
+            // `this` instead of `target`, because capturing it in this closure slows every request
+            headers: this.headers,
             body: getBody(),
             signal: controller.signal,
             // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -315,7 +317,8 @@ export function getRequestFromUWSRequest({
           }
           const cloned = new fetchAPI.Request(url, {
             method,
-            headers,
+            // `this` instead of `target`, because capturing it in this closure slows every request
+            headers: this.headers,
             signal: controller.signal,
             // eslint-disable-next-line @typescript-eslint/ban-ts-comment
             // @ts-ignore - not in the TS types yet
@@ -369,6 +372,38 @@ export function createWritableFromUWS(uwsResponse: UWSResponse, fetchAPI: FetchA
   });
 }
 
+// uWebSockets.js writes the status and the headers as they are, `node:http` checks them
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\0-\x08\n-\x1f\x7f]/;
+const HEADER_NAME_RE = /^[\w!#$%&'*+.^`|~-]+$/;
+
+function getHeadersForUWS(headers: Headers): [string, string][] {
+  const entries: [string, string][] = [];
+  let isSetCookieHandled = false;
+  for (const [key, value] of headers) {
+    // content-length causes an error with Node.js's fetch
+    // transfer-encoding is handled automatically by uWebSockets.js
+    if (key === 'content-length' || key === 'transfer-encoding') {
+      continue;
+    }
+    if (key === 'set-cookie') {
+      if (isSetCookieHandled) {
+        continue;
+      }
+      isSetCookieHandled = true;
+      const setCookies = headers.getSetCookie?.();
+      if (setCookies) {
+        for (const setCookie of setCookies) {
+          entries.push([key, setCookie]);
+        }
+        continue;
+      }
+    }
+    entries.push([key, value]);
+  }
+  return entries;
+}
+
 export function sendResponseToUwsOpts(
   uwsResponse: UWSResponse,
   fetchResponse: Response,
@@ -386,28 +421,26 @@ export function sendResponseToUwsOpts(
   if (controller.signal.aborted) {
     return;
   }
+  const status = `${fetchResponse.status} ${fetchResponse.statusText}`;
+  const headers = getHeadersForUWS(fetchResponse.headers);
+  const invalidPart = CONTROL_CHARS_RE.test(status)
+    ? 'status text'
+    : headers.find(
+        ([key, value]) => !HEADER_NAME_RE.test(key) || CONTROL_CHARS_RE.test(value),
+      )?.[0];
+  if (invalidPart != null) {
+    console.error(`Response has an invalid character in ${JSON.stringify(invalidPart)}`);
+    cancelUnsentResponseBody(fetchResponse);
+    uwsResponse.cork(() => {
+      uwsResponse.writeStatus('500 Internal Server Error');
+      uwsResponse.end();
+    });
+    return;
+  }
   uwsResponse.cork(() => {
-    uwsResponse.writeStatus(`${fetchResponse.status} ${fetchResponse.statusText}`);
-    let isSetCookieHandled = false;
-    for (const [key, value] of fetchResponse.headers) {
-      // content-length causes an error with Node.js's fetch
-      // transfer-encoding is handled automatically by uWebSockets.js
-      if (key !== 'content-length' && key !== 'transfer-encoding') {
-        if (key === 'set-cookie') {
-          if (isSetCookieHandled) {
-            continue;
-          }
-          isSetCookieHandled = true;
-          const setCookies = fetchResponse.headers.getSetCookie?.();
-          if (setCookies) {
-            for (const setCookie of setCookies) {
-              uwsResponse.writeHeader(key, setCookie);
-            }
-            continue;
-          }
-        }
-        uwsResponse.writeHeader(key, value);
-      }
+    uwsResponse.writeStatus(status);
+    for (const [key, value] of headers) {
+      uwsResponse.writeHeader(key, value);
     }
     if (strBody) {
       uwsResponse.end(strBody);

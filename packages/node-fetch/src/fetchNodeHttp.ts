@@ -1,6 +1,7 @@
 import { request as httpRequest, STATUS_CODES } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { Agent as HTTPSAgent, request as httpsRequest } from 'node:https';
 import { PassThrough, Readable } from 'node:stream';
+import type { TLSSocket } from 'node:tls';
 import zlib from 'node:zlib';
 import { handleMaybePromise } from '@whatwg-node/promise-helpers';
 import type { BodyPonyfillInit } from './Body.js';
@@ -12,6 +13,7 @@ import { PonyfillURL } from './URL.js';
 import {
   DEFAULT_ACCEPT_ENCODING,
   endStream,
+  forwardReadable,
   getHeadersObj,
   isNodeReadable,
   pipeThrough,
@@ -20,8 +22,8 @@ import {
 } from './utils.js';
 
 // https://fetch.spec.whatwg.org/#http-redirect-fetch step 7
-const MAX_REDIRECTS = 20;
-const redirectCounts = new WeakMap<PonyfillRequest, number>();
+export const MAX_REDIRECTS = 20;
+export const redirectCounts = new WeakMap<PonyfillRequest, number>();
 
 // https://fetch.spec.whatwg.org/#cors-non-wildcard-request-header-name
 // Cookie, Cookie2, and Host are forbidden request headers. Undici removes them
@@ -89,7 +91,7 @@ function replayableRedirectBody(fetchRequest: PonyfillRequest): {
   throw new TypeError('Request body cannot be replayed across redirects');
 }
 
-function createRedirectRequest<TRequestJSON>(
+export function createRedirectRequest<TRequestJSON>(
   fetchRequest: PonyfillRequest<TRequestJSON>,
   redirectedUrl: URL,
   statusCode: number | undefined,
@@ -178,12 +180,23 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
 
       const headersSerializer: typeof getHeadersObj =
         (fetchRequest.headersSerializer as any) || getHeadersObj;
-      const nodeHeaders = headersSerializer(fetchRequest.headers);
-      nodeHeaders['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
-      if (nodeHeaders['user-agent'] == null && nodeHeaders['User-Agent'] == null) {
-        nodeHeaders['user-agent'] = 'node';
+      const serializedHeaders: Record<string, string> | string[] = headersSerializer(
+        fetchRequest.headers,
+      );
+      let nodeHeaders: Record<string, string> | string[];
+      if (Array.isArray(serializedHeaders)) {
+        // Raw headers of a custom serializer, Node sends them as they are
+        nodeHeaders = serializedHeaders;
+      } else {
+        // Copied, because the defaults must not end up in the headers the caller passed
+        nodeHeaders = { ...serializedHeaders };
+        nodeHeaders['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
+        if (nodeHeaders['user-agent'] == null && nodeHeaders['User-Agent'] == null) {
+          nodeHeaders['user-agent'] = 'node';
+        }
       }
 
+      fetchRequest._loadDeferredSignal?.();
       let signal: AbortSignal | undefined;
 
       if (fetchRequest._signal == null) {
@@ -218,6 +231,23 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
       }
 
       nodeRequest.once('error', reject);
+      // An agent that is made for http only, like `http-proxy-agent`, returns a plain socket here.
+      // This event comes before Node writes the request, so nothing is sent over that socket.
+      // `https-proxy-agent` passes an error response of the proxy on with a socket that is not
+      // writable, and that one is fine.
+      if (
+        fetchRequest.agent &&
+        !(fetchRequest.agent instanceof HTTPSAgent) &&
+        isHttpsRequest(requestTarget)
+      ) {
+        nodeRequest.once('socket', socket => {
+          if (!(socket as TLSSocket).encrypted && socket.writable) {
+            nodeRequest.destroy(
+              new TypeError('The given agent does not support https: it returned a plain socket'),
+            );
+          }
+        });
+      }
       nodeRequest.once('response', nodeResponse => {
         let outputStream: PassThrough | undefined;
         const contentEncoding = nodeResponse.headers['content-encoding'];
@@ -296,29 +326,34 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
           }
         }
 
-        outputStream ||= new PassThrough();
-
-        pipeThrough({
-          src: nodeResponse,
-          dest: outputStream,
-          signal,
-          onError: e => {
-            if (!nodeResponse.destroyed) {
-              nodeResponse.destroy(e);
-            }
-            if (!outputStream.destroyed) {
-              outputStream.destroy(e);
-            }
-            reject(e);
-          },
-        });
+        let body: Readable;
+        if (outputStream) {
+          pipeThrough({
+            src: nodeResponse,
+            dest: outputStream,
+            signal,
+            onError: e => {
+              if (!nodeResponse.destroyed) {
+                nodeResponse.destroy(e);
+              }
+              if (!outputStream!.destroyed) {
+                outputStream!.destroy(e);
+              }
+              reject(e);
+            },
+          });
+          body = outputStream;
+        } else {
+          body = forwardReadable(nodeResponse, signal);
+          body.once('error', reject);
+        }
 
         const statusCode = nodeResponse.statusCode || 200;
         let statusText = nodeResponse.statusMessage || STATUS_CODES[statusCode];
         if (statusText == null) {
           statusText = '';
         }
-        const ponyfillResponse = new PonyfillResponse(outputStream || nodeResponse, {
+        const ponyfillResponse = new PonyfillResponse(body, {
           status: statusCode,
           statusText,
           headers: nodeResponse.headers as Record<string, string>,

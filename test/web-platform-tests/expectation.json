@@ -4533,8 +4533,7 @@
             },
             {
               "name": "Headers.prototype.has works for set-cookie",
-              "success": false,
-              "message": "assert_true: expected true got false"
+              "success": true
             },
             {
               "name": "Headers.prototype.append works for set-cookie",

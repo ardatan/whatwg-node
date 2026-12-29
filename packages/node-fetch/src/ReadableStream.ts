@@ -1,53 +1,298 @@
 import { Buffer } from 'node:buffer';
 import { once } from 'node:events';
-import { Readable } from 'node:stream';
+import { Readable, type Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
-import { fakeRejectPromise, handleMaybePromise } from '@whatwg-node/promise-helpers';
+import { fakeRejectPromise, handleMaybePromise, isPromise } from '@whatwg-node/promise-helpers';
 import { fakePromise } from './utils.js';
 import { PonyfillWritableStream } from './WritableStream.js';
 
-function createController<T>(
-  desiredSize: number,
-  readable: Readable,
-): ReadableStreamDefaultController<T> & { _flush(): void; _closed: boolean } {
-  let chunks: Buffer[] = [];
-  let _closed = false;
-  let flushed = false;
-  return {
-    desiredSize,
-    enqueue(chunk: any) {
-      const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-      if (!flushed) {
-        chunks.push(buf);
-      } else {
-        readable.push(buf);
-      }
-    },
-    close() {
-      if (chunks.length > 0) {
-        this._flush();
-      }
-      readable.push(null);
-      _closed = true;
-    },
-    error(error: Error) {
-      if (chunks.length > 0) {
-        this._flush();
-      }
-      readable.destroy(error);
-    },
-    get _closed() {
-      return _closed;
-    },
-    _flush() {
-      flushed = true;
-      if (chunks.length > 0) {
-        const concatenated = chunks.length > 1 ? Buffer.concat(chunks) : chunks[0];
-        readable.push(concatenated);
-        chunks = [];
-      }
-    },
+class PonyfillReadableStreamController<T> implements ReadableStreamDefaultController<T> {
+  private chunks: Buffer[] = [];
+  private flushed = false;
+  _closed = false;
+
+  constructor(
+    public desiredSize: number,
+    private readable: Readable,
+  ) {}
+
+  enqueue(chunk: any) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    if (!this.flushed) {
+      this.chunks.push(buf);
+    } else {
+      this.readable.push(buf);
+    }
+  }
+
+  close() {
+    if (this.chunks.length > 0) {
+      this._flush();
+    }
+    this.readable.push(null);
+    this._closed = true;
+  }
+
+  error(error: Error) {
+    if (this.chunks.length > 0) {
+      this._flush();
+    }
+    this.readable.destroy(error);
+  }
+
+  _flush() {
+    this.flushed = true;
+    if (this.chunks.length > 0) {
+      const concatenated = this.chunks.length > 1 ? Buffer.concat(this.chunks) : this.chunks[0];
+      this.readable.push(concatenated);
+      this.chunks = [];
+    }
+  }
+}
+
+/** Collects what one `start` or `pull` enqueues and writes it to a destination once that call ends. */
+class DirectStreamController<T> implements ReadableStreamDefaultController<T> {
+  chunk: Uint8Array | undefined;
+  extra: Uint8Array[] | undefined;
+  collecting = false;
+
+  constructor(
+    readonly desiredSize: number,
+    private readonly pump: DirectStreamPump<T>,
+  ) {}
+
+  enqueue(chunk: any) {
+    const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+    if (!this.collecting) {
+      this.pump.writeNow(buf);
+    } else if (this.chunk === undefined) {
+      this.chunk = buf;
+    } else {
+      (this.extra ||= []).push(buf);
+    }
+  }
+
+  close() {
+    this.pump.close(this);
+  }
+
+  error(error: Error) {
+    this.pump.fail(this, error);
+  }
+
+  take(): Uint8Array | undefined {
+    const { chunk, extra } = this;
+    if (chunk === undefined) {
+      return undefined;
+    }
+    this.chunk = undefined;
+    if (extra === undefined) {
+      return chunk;
+    }
+    this.extra = undefined;
+    return Buffer.concat([chunk, ...extra]);
+  }
+}
+
+interface DirectSourceState<T> {
+  /** Unset once something started reading the source. */
+  source: UnderlyingSource<T> | undefined;
+  pump: DirectStreamPump<T> | undefined;
+  /** The source closed itself, so destroying `readable` must not cancel it. */
+  closed: boolean;
+}
+
+/** Writes an underlying source straight to a destination, without a Node `Readable` in between. */
+class DirectStreamPump<T> {
+  private ended = false;
+  private idle = false;
+  private waitingForDrain = false;
+  private readonly pullController: DirectStreamController<T>;
+  private startController: DirectStreamController<T> | undefined;
+
+  constructor(
+    private readonly source: UnderlyingSource<T>,
+    private readonly readable: Readable,
+    private readonly destination: Writable,
+    private readonly state: DirectSourceState<T>,
+  ) {
+    this.pullController = new DirectStreamController(readable.readableHighWaterMark, this);
+  }
+
+  private readonly onDestinationClose = () => {
+    this.stop();
+    this.readable.destroy();
   };
+
+  private readonly onReadableError = (err: Error) => {
+    this.stop();
+    if (!this.destination.destroyed) {
+      this.destination.destroy(err instanceof Error ? err : undefined);
+    }
+  };
+
+  // Someone else cancelled or destroyed the stream
+  private readonly onReadableClose = () => {
+    if (!this.ended) {
+      this.stop();
+      this.destination.end();
+    }
+  };
+
+  private readonly onDrain = () => {
+    this.waitingForDrain = false;
+    this.pump();
+  };
+
+  private readonly onStarted = () => {
+    this.afterStart();
+  };
+
+  private readonly onPulled = () => {
+    if (this.afterPull()) {
+      this.pump();
+    }
+  };
+
+  start() {
+    this.destination.once('close', this.onDestinationClose);
+    this.readable.once('error', this.onReadableError);
+    this.readable.once('close', this.onReadableClose);
+    if (this.source.start == null) {
+      this.pump();
+      return;
+    }
+    const controller = (this.startController = new DirectStreamController(
+      this.pullController.desiredSize,
+      this,
+    ));
+    controller.collecting = true;
+    const started$ = this.source.start(controller);
+    if (isPromise(started$)) {
+      started$.then(this.onStarted);
+      return;
+    }
+    this.afterStart();
+  }
+
+  private afterStart() {
+    const controller = this.startController!;
+    controller.collecting = false;
+    if (this.ended) {
+      return;
+    }
+    const chunk = controller.take();
+    if (chunk !== undefined && !this.write(chunk)) {
+      this.waitForDrain();
+      return;
+    }
+    this.pump();
+  }
+
+  private pump() {
+    const controller = this.pullController;
+    while (!this.ended) {
+      controller.collecting = true;
+      const pulled$ = this.source.pull?.(controller);
+      if (pulled$ != null && isPromise(pulled$)) {
+        pulled$.then(this.onPulled);
+        return;
+      }
+      if (!this.afterPull()) {
+        return;
+      }
+    }
+  }
+
+  /** Returns whether the next pull can start right away. */
+  private afterPull(): boolean {
+    const controller = this.pullController;
+    controller.collecting = false;
+    if (this.ended) {
+      return false;
+    }
+    const chunk = controller.take();
+    if (chunk === undefined) {
+      // Like a Node `Readable`, wait for the source to enqueue something later
+      this.idle = true;
+      return false;
+    }
+    if (!this.write(chunk)) {
+      this.waitForDrain();
+      return false;
+    }
+    return true;
+  }
+
+  private write(chunk: Uint8Array): boolean {
+    return this.destination.write(chunk);
+  }
+
+  writeNow(chunk: Uint8Array) {
+    if (this.ended) {
+      return;
+    }
+    const canWriteMore = this.write(chunk);
+    if (this.idle) {
+      this.idle = false;
+      if (canWriteMore) {
+        this.pump();
+      } else {
+        this.waitForDrain();
+      }
+    }
+  }
+
+  private waitForDrain() {
+    this.waitingForDrain = true;
+    this.destination.once('drain', this.onDrain);
+  }
+
+  close(controller: DirectStreamController<T>) {
+    if (this.ended) {
+      return;
+    }
+    this.stop();
+    this.state.closed = true;
+    const other = controller === this.pullController ? this.startController : this.pullController;
+    const pending = other?.take();
+    if (pending !== undefined) {
+      this.write(pending);
+    }
+    const chunk = controller.take();
+    if (chunk !== undefined) {
+      this.destination.end(chunk);
+    } else {
+      this.destination.end();
+    }
+    this.readable.destroy();
+  }
+
+  fail(controller: DirectStreamController<T>, error: Error) {
+    if (this.ended) {
+      return;
+    }
+    const chunk = controller.take();
+    if (chunk !== undefined) {
+      this.write(chunk);
+    }
+    this.stop();
+    // `onReadableError` destroys the destination
+    this.readable.destroy(error);
+    if (error == null && !this.destination.destroyed) {
+      this.destination.destroy();
+    }
+  }
+
+  private stop() {
+    this.ended = true;
+    this.idle = false;
+    this.destination.removeListener('close', this.onDestinationClose);
+    if (this.waitingForDrain) {
+      this.waitingForDrain = false;
+      this.destination.removeListener('drain', this.onDrain);
+    }
+  }
 }
 
 function isNodeReadable(obj: any): obj is Readable {
@@ -86,9 +331,15 @@ export class PonyfillReadableStream<T> implements ReadableStream<T> {
     } else {
       let started = false;
       let ongoing = false;
+      const state: DirectSourceState<T> = {
+        source: (underlyingSource ?? {}) as UnderlyingSource<T>,
+        pump: undefined,
+        closed: false,
+      };
+      this._directSource = state;
       const handleStart = (desiredSize: number) => {
         if (!started) {
-          const controller = createController(desiredSize, this.readable);
+          const controller = new PonyfillReadableStreamController<T>(desiredSize, this.readable);
           started = true;
           return handleMaybePromise(
             () => underlyingSource?.start?.(controller),
@@ -104,13 +355,14 @@ export class PonyfillReadableStream<T> implements ReadableStream<T> {
         return true;
       };
       const readImpl = (desiredSize: number) => {
+        state.source = undefined;
         return handleMaybePromise(
           () => handleStart(desiredSize),
           shouldContinue => {
             if (!shouldContinue) {
               return;
             }
-            const controller = createController(desiredSize, this.readable);
+            const controller = new PonyfillReadableStreamController<T>(desiredSize, this.readable);
             return handleMaybePromise(
               () => underlyingSource?.pull?.(controller),
               () => {
@@ -123,13 +375,17 @@ export class PonyfillReadableStream<T> implements ReadableStream<T> {
       };
       this.readable = new Readable({
         read(desiredSize) {
-          if (ongoing) {
+          if (ongoing || state.pump !== undefined) {
             return;
           }
           ongoing = true;
           return readImpl(desiredSize);
         },
         destroy(err, callback) {
+          if (state.closed) {
+            callback(err ?? null);
+            return;
+          }
           // cancel() sets a pending marker and destroy()s without an error for this path.
           // A racing destroy(otherErr) must still surface as a real failure.
           const pending = pendingCancelReasons.get(this);
@@ -170,6 +426,39 @@ export class PonyfillReadableStream<T> implements ReadableStream<T> {
         },
       });
     }
+  }
+
+  private _directSource: DirectSourceState<T> | undefined;
+
+  /**
+   * Writes the source of this stream straight to `destination`, as piping `readable` would.
+   * Returns false and does nothing when something already uses the stream.
+   * @internal
+   */
+  _pipeSourceTo<TArg>(destination: Writable, beforeStart: (arg: TArg) => void, arg: TArg): boolean {
+    const state = this._directSource;
+    const source = state?.source;
+    const readable = this.readable;
+    if (
+      state === undefined ||
+      source === undefined ||
+      this.locked ||
+      readable.destroyed ||
+      readable.readableFlowing !== null ||
+      readable.readableLength > 0 ||
+      readable.listenerCount('readable') > 0 ||
+      readable.listenerCount('close') > 0 ||
+      readable.listenerCount('error') > 0 ||
+      readable.listenerCount('end') > 0
+    ) {
+      return false;
+    }
+    beforeStart(arg);
+    const pump = new DirectStreamPump(source, readable, destination, state);
+    state.source = undefined;
+    state.pump = pump;
+    pump.start();
+    return true;
   }
 
   cancel(reason?: any): Promise<void> {

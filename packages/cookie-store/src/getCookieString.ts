@@ -1,6 +1,8 @@
+import { assertValidCookie } from './assertValidCookie.js';
 import type { Cookie, CookieListItem } from './types.js';
 
 export function getCookieString(item: CookieListItem | Cookie) {
+  assertValidCookie(item);
   let cookieString = `${item.name}=${encodeURIComponent(item.value!)}`;
 
   if (item.domain) {
