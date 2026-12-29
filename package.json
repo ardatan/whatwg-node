@@ -32,7 +32,7 @@
     "test:wpt": "npm run test:wpt:setup && node test/web-platform-tests/wpt-runner.mjs run /fetch /xhr/formdata /mimesniff",
     "test:wpt:setup": "node test/web-platform-tests/wpt-runner.mjs setup",
     "test:wpt:sync": "bash scripts/update-wpt.sh",
-    "ts:check": "tsc --noEmit --skipLibCheck",
+    "ts:check": "tsc --noEmit --skipLibCheck && npm run check --workspace=@benchmarks/compare",
     "version": "changeset version"
   },
   "optionalDependencies": {
@@ -89,7 +89,7 @@
     "@pulumi/pulumi": "3.283.0",
     "cookie": "2.0.2",
     "esbuild": "0.28.2",
-    "glob": "15.0.12",
+    "glob": "15.0.15",
     "lodash": "4.18.1",
     "miniflare": {
       "undici": "8.14.1",

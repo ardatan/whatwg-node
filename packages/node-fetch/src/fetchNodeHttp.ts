@@ -1,6 +1,7 @@
 import { request as httpRequest, STATUS_CODES } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { Agent as HTTPSAgent, request as httpsRequest } from 'node:https';
 import { PassThrough, Readable } from 'node:stream';
+import type { TLSSocket } from 'node:tls';
 import zlib from 'node:zlib';
 import { handleMaybePromise } from '@whatwg-node/promise-helpers';
 import type { BodyPonyfillInit } from './Body.js';
@@ -179,10 +180,20 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
 
       const headersSerializer: typeof getHeadersObj =
         (fetchRequest.headersSerializer as any) || getHeadersObj;
-      const nodeHeaders = headersSerializer(fetchRequest.headers);
-      nodeHeaders['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
-      if (nodeHeaders['user-agent'] == null && nodeHeaders['User-Agent'] == null) {
-        nodeHeaders['user-agent'] = 'node';
+      const serializedHeaders: Record<string, string> | string[] = headersSerializer(
+        fetchRequest.headers,
+      );
+      let nodeHeaders: Record<string, string> | string[];
+      if (Array.isArray(serializedHeaders)) {
+        // Raw headers of a custom serializer, Node sends them as they are
+        nodeHeaders = serializedHeaders;
+      } else {
+        // Copied, because the defaults must not end up in the headers the caller passed
+        nodeHeaders = { ...serializedHeaders };
+        nodeHeaders['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
+        if (nodeHeaders['user-agent'] == null && nodeHeaders['User-Agent'] == null) {
+          nodeHeaders['user-agent'] = 'node';
+        }
       }
 
       let signal: AbortSignal | undefined;
@@ -219,6 +230,23 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
       }
 
       nodeRequest.once('error', reject);
+      // An agent that is made for http only, like `http-proxy-agent`, returns a plain socket here.
+      // This event comes before Node writes the request, so nothing is sent over that socket.
+      // `https-proxy-agent` passes an error response of the proxy on with a socket that is not
+      // writable, and that one is fine.
+      if (
+        fetchRequest.agent &&
+        !(fetchRequest.agent instanceof HTTPSAgent) &&
+        isHttpsRequest(requestTarget)
+      ) {
+        nodeRequest.once('socket', socket => {
+          if (!(socket as TLSSocket).encrypted && socket.writable) {
+            nodeRequest.destroy(
+              new TypeError('The given agent does not support https: it returned a plain socket'),
+            );
+          }
+        });
+      }
       nodeRequest.once('response', nodeResponse => {
         let outputStream: PassThrough | undefined;
         const contentEncoding = nodeResponse.headers['content-encoding'];

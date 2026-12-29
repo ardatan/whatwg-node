@@ -405,12 +405,19 @@ export function discardUnreadNodeRequestBody(
   }
 }
 
+/** The ponyfill keeps a string or binary body as it is, so there is no source behind it. */
+function isBufferedByPonyfill(response: Response): boolean {
+  const { bodyType, _buffer } = response as { bodyType?: string; _buffer?: Uint8Array };
+  return bodyType === 'String' || _buffer != null;
+}
+
 function responseUsesNodeRequestBody(
   response: Response | undefined,
   rawRequest: IncomingMessage,
   fetchRequest?: Request,
 ): boolean {
-  if (!response) {
+  // Reading `body` of a buffered response would build a stream only for the checks below
+  if (!response || isBufferedByPonyfill(response)) {
     return false;
   }
   // Native + ponyfill: `new Response(request.body)` — same stream instance on both sides.
@@ -441,6 +448,31 @@ function responseUsesNodeRequestBody(
 function endResponse(serverResponse: NodeResponse) {
   // @ts-expect-error Avoid arguments adaptor trampoline https://v8.dev/blog/adaptor-frame
   serverResponse.end(null, null, null);
+}
+
+/**
+ * Send a whole body with one `end` call, so Node can write the head and the body together.
+ * A body that is larger than what the socket takes at once stays queued. The returned promise
+ * then waits until it is flushed, or until the client leaves.
+ */
+function endResponseWithBody(
+  serverResponse: NodeResponse,
+  body: string | Uint8Array,
+): Promise<void> | undefined {
+  serverResponse.end(body);
+  const isQueued = serverResponse.writableLength >= serverResponse.writableHighWaterMark;
+  if (!isQueued || serverResponse.destroyed) {
+    return;
+  }
+  return new Promise(resolve => {
+    const done = () => {
+      serverResponse.removeListener('finish', done);
+      serverResponse.removeListener('close', done);
+      resolve();
+    };
+    serverResponse.once('finish', done);
+    serverResponse.once('close', done);
+  });
 }
 
 function sendAsyncIterable(serverResponse: NodeResponse, asyncIterable: AsyncIterable<Uint8Array>) {
@@ -508,14 +540,7 @@ function safeWrite<TWritable extends Writable>(
  * Nothing reads the body then, so this is the only signal its source gets to release what it holds.
  */
 export function cancelUnsentResponseBody(fetchResponse: Response | undefined) {
-  if (
-    !fetchResponse ||
-    // Buffered by the ponyfill: there is no source to release
-    // @ts-expect-error - bodyType is a private property
-    fetchResponse['bodyType'] === 'String' ||
-    // @ts-expect-error - _buffer is a private property
-    fetchResponse._buffer
-  ) {
+  if (!fetchResponse || isBufferedByPonyfill(fetchResponse)) {
     return;
   }
   const fetchBody = fetchResponse.body;
@@ -602,10 +627,7 @@ export function sendNodeResponse(
     const bodyString: string =
       // @ts-expect-error - bodyInit is a private property
       fetchResponse['bodyInit'];
-    return handleMaybePromise(
-      () => safeWrite(bodyString, serverResponse),
-      () => endResponse(serverResponse),
-    );
+    return endResponseWithBody(serverResponse, bodyString);
   }
 
   // Optimizations for node-fetch
@@ -613,10 +635,7 @@ export function sendNodeResponse(
     // @ts-expect-error - _buffer is a private property
     fetchResponse._buffer;
   if (bufOfRes) {
-    return handleMaybePromise(
-      () => safeWrite(bufOfRes, serverResponse),
-      () => endResponse(serverResponse),
-    );
+    return endResponseWithBody(serverResponse, bufOfRes);
   }
 
   // Other fetch implementations
@@ -630,10 +649,7 @@ export function sendNodeResponse(
     // @ts-expect-error - Uint8Array is a valid body type
     fetchBody[Symbol.toStringTag] === 'Uint8Array'
   ) {
-    return handleMaybePromise(
-      () => safeWrite(fetchBody, serverResponse),
-      () => endResponse(serverResponse),
-    );
+    return endResponseWithBody(serverResponse, fetchBody as unknown as Uint8Array);
   }
 
   configureSocket(nodeRequest);

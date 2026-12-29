@@ -189,6 +189,10 @@ export class PonyfillBody<TJSON = any> implements Body {
       return fakePromise(this._chunks);
     }
     if (_body.readable.destroyed) {
+      // The stream emits its error only once, so a late read has to look it up.
+      if (_body.readable.errored != null) {
+        return Promise.reject(_body.readable.errored);
+      }
       return fakePromise((this._chunks = []));
     }
     const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -274,6 +278,14 @@ export class PonyfillBody<TJSON = any> implements Body {
       if (!stream) {
         return reject(new Error('No stream available'));
       }
+      const fail = (err: unknown) => {
+        // Do not hand out the incomplete form on the next call
+        this._formData = null;
+        reject(err);
+      };
+      if (stream.errored != null) {
+        return fail(stream.errored);
+      }
 
       // form data file that is currently being processed, it's
       // important to keep track of it in case the stream ends early
@@ -305,7 +317,12 @@ export class PonyfillBody<TJSON = any> implements Body {
           currFile.destroy();
           currFile = null;
         }
-        if (err) {
+        // On an abort the parser can fail with its own AbortError before the stream does
+        const interruption =
+          stream.errored ?? (err && this._signal?.aborted ? this._signal.reason : null);
+        if (interruption != null) {
+          fail(interruption);
+        } else if (err) {
           reject(err);
         } else {
           // no error occured, this is a successful end/complete/finish

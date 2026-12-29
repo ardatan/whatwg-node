@@ -1,6 +1,11 @@
 import { STATUS_CODES } from 'node:http';
 import { BodyPonyfillInit, PonyfillBody, PonyfillBodyOptions } from './Body.js';
-import { isHeadersLike, PonyfillHeaders, PonyfillHeadersInit } from './Headers.js';
+import {
+  copyHeadersRecord,
+  isHeadersLike,
+  PonyfillHeaders,
+  PonyfillHeadersInit,
+} from './Headers.js';
 
 export type ResponsePonyfilInit = PonyfillBodyOptions &
   Omit<ResponseInit, 'headers'> & {
@@ -12,15 +17,57 @@ export type ResponsePonyfilInit = PonyfillBodyOptions &
 
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
 
+/** New headers with the JSON headers added, so the given init stays unchanged. */
+function withJsonHeaders(
+  headersInit: PonyfillHeadersInit | undefined,
+  contentLength: string,
+): PonyfillHeadersInit {
+  if (headersInit == null) {
+    return {
+      'content-type': JSON_CONTENT_TYPE,
+      'content-length': contentLength,
+    };
+  }
+  if (Array.isArray(headersInit) || isHeadersLike(headersInit)) {
+    const headers = new PonyfillHeaders(headersInit);
+    if (headers.get('content-type') == null) {
+      headers.set('content-type', JSON_CONTENT_TYPE);
+    }
+    if (headers.get('content-length') == null) {
+      headers.set('content-length', contentLength);
+    }
+    return headers;
+  }
+  const record = copyHeadersRecord(headersInit);
+  let hasContentType = record['content-type'] != null;
+  let hasContentLength = record['content-length'] != null;
+  if (!hasContentType || !hasContentLength) {
+    for (const key in record) {
+      if (record[key] != null) {
+        const normalized = key.toLowerCase();
+        if (normalized === 'content-type') {
+          hasContentType = true;
+        } else if (normalized === 'content-length') {
+          hasContentLength = true;
+        }
+      }
+    }
+    if (!hasContentType) {
+      record['content-type'] = JSON_CONTENT_TYPE;
+    }
+    if (!hasContentLength) {
+      record['content-length'] = contentLength;
+    }
+  }
+  return record;
+}
+
 export class PonyfillResponse<TJSON = any> extends PonyfillBody<TJSON> implements Response {
   headers: Headers;
 
   constructor(body?: BodyPonyfillInit | null | undefined, init?: ResponsePonyfilInit) {
     super(body || null, init);
-    this.headers =
-      init?.headers && isHeadersLike(init.headers)
-        ? init.headers
-        : new PonyfillHeaders(init?.headers);
+    this.headers = new PonyfillHeaders(init?.headers);
     this.status = init?.status || 200;
     this.statusText = init?.statusText ?? STATUS_CODES[this.status] ?? 'OK';
     this.url = init?.url || '';
@@ -77,53 +124,26 @@ export class PonyfillResponse<TJSON = any> extends PonyfillBody<TJSON> implement
 
   static json<T = any>(data: T, init?: ResponsePonyfilInit) {
     const bodyInit = JSON.stringify(data);
+    const contentLength = Buffer.byteLength(bodyInit).toString();
     if (!init) {
-      init = {
+      return new PonyfillResponse<T>(bodyInit, {
         headers: {
           'content-type': JSON_CONTENT_TYPE,
-          'content-length': Buffer.byteLength(bodyInit).toString(),
+          'content-length': contentLength,
         },
-      };
-    } else if (!init.headers) {
-      init.headers = {
-        'content-type': JSON_CONTENT_TYPE,
-        'content-length': Buffer.byteLength(bodyInit).toString(),
-      };
-    } else if (isHeadersLike(init.headers)) {
-      if (!init.headers.has('content-type')) {
-        init.headers.set('content-type', JSON_CONTENT_TYPE);
-      }
-      if (!init.headers.has('content-length')) {
-        init.headers.set('content-length', Buffer.byteLength(bodyInit).toString());
-      }
-    } else if (Array.isArray(init.headers)) {
-      let contentTypeExists = false;
-      let contentLengthExists = false;
-      for (const [key] of init.headers) {
-        if (contentLengthExists && contentTypeExists) {
-          break;
-        }
-        if (!contentTypeExists && key.toLowerCase() === 'content-type') {
-          contentTypeExists = true;
-        } else if (!contentLengthExists && key.toLowerCase() === 'content-length') {
-          contentLengthExists = true;
-        }
-      }
-      if (!contentTypeExists) {
-        init.headers.push(['content-type', JSON_CONTENT_TYPE]);
-      }
-      if (!contentLengthExists) {
-        init.headers.push(['content-length', Buffer.byteLength(bodyInit).toString()]);
-      }
-    } else if (typeof init.headers === 'object') {
-      if (init.headers?.['content-type'] == null) {
-        init.headers['content-type'] = JSON_CONTENT_TYPE;
-      }
-      if (init.headers?.['content-length'] == null) {
-        init.headers['content-length'] = Buffer.byteLength(bodyInit).toString();
-      }
+      });
     }
-    return new PonyfillResponse<T>(bodyInit, init);
+    // Read each member, because a spread leaves out the getters of an init like a native `Response`
+    return new PonyfillResponse<T>(bodyInit, {
+      status: init.status,
+      statusText: init.statusText,
+      url: init.url,
+      redirected: init.redirected,
+      type: init.type,
+      formDataLimits: init.formDataLimits,
+      signal: init.signal,
+      headers: withJsonHeaders(init.headers, contentLength),
+    } as ResponsePonyfilInit);
   }
 
   [Symbol.toStringTag] = 'Response';
