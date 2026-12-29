@@ -622,10 +622,10 @@ function endDest(dest: Writable) {
 }
 
 function pumpToWritable<
-  TDest extends Writable,
+  TDest extends NodeResponse,
   TValue extends Parameters<Writable['write']>[0],
   TSource extends PumpSource<TValue>,
->(source: TSource, dest: TDest, isClosed?: () => boolean) {
+>(source: TSource, dest: TDest, isClosed?: () => boolean, onClosed?: () => void) {
   const pump = (): MaybePromise<void> =>
     handleMaybePromise(source, sourceResult => {
       if (isClosed?.() || sourceResult.done) {
@@ -633,19 +633,48 @@ function pumpToWritable<
       }
       return handleMaybePromise(
         () => safeWrite(sourceResult.value, dest),
-        () => (isClosed?.() ? endDest(dest) : pump()),
+        closed => {
+          if (closed) {
+            onClosed?.();
+            return endDest(dest);
+          }
+          return isClosed?.() ? endDest(dest) : pump();
+        },
       );
     });
   return pump();
 }
 
-function safeWrite<TWritable extends Writable>(
-  chunk: Parameters<TWritable['write']>[0],
-  destination: TWritable,
-) {
-  const result = destination.write(chunk);
+/** An HTTP/2 response has no `destroyed` of its own, so its stream is checked. */
+function isResponseClosed(response: NodeResponse) {
+  return response.destroyed ?? (response as Http2ServerResponse).stream?.destroyed;
+}
+
+/**
+ * Write a chunk. When the response is full, wait until it drains and resolve with `false`, or
+ * resolve with `true` when the response closes first, because `drain` never comes then.
+ */
+function safeWrite(
+  chunk: Parameters<Writable['write']>[0],
+  destination: NodeResponse,
+): Promise<boolean> | true | undefined {
+  const result = (destination as Writable).write(chunk);
   if (!result) {
-    return new Promise(resolve => destination.once('drain', resolve));
+    if (isResponseClosed(destination)) {
+      return true;
+    }
+    return new Promise(resolve => {
+      const onDrain = () => {
+        destination.removeListener('close', onClose);
+        resolve(false);
+      };
+      const onClose = () => {
+        destination.removeListener('drain', onDrain);
+        resolve(true);
+      };
+      destination.once('drain', onDrain);
+      destination.once('close', onClose);
+    });
   }
 }
 
@@ -823,7 +852,18 @@ function sendReadableStream(
     reader.cancel(err).catch(() => {});
   });
   return handleMaybePromise(
-    () => pumpToWritable(() => reader.read(), serverResponse),
+    () =>
+      pumpToWritable(
+        () => reader.read(),
+        serverResponse,
+        undefined,
+        () => {
+          // Ignore cancel() failures (e.g. stream already closed/errored)
+          reader
+            .cancel((nodeRequest as IncomingMessage | undefined)?.errored ?? undefined)
+            .catch(() => {});
+        },
+      ),
     () => {},
     err => {
       // Body aborted/errored: destroy Node response so the client socket closes (RST)
