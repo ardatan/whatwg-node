@@ -40,6 +40,15 @@ export class PonyfillHeaders implements Headers {
     }
   }
 
+  /**
+   * Lets the next `set` write into the record without copying it. Only for a record that was made
+   * for this instance and that nobody else holds.
+   * @internal
+   */
+  _markHeadersInitOwned() {
+    this.ownsHeadersInit = true;
+  }
+
   // perf: we don't need to build `this.map` for Requests, as we can access the headers directly
   private _get(key: string) {
     const normalized = key.toLowerCase();

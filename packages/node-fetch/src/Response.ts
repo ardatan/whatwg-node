@@ -67,14 +67,24 @@ export class PonyfillResponse<TJSON = any> extends PonyfillBody<TJSON> implement
 
   constructor(body?: BodyPonyfillInit | null | undefined, init?: ResponsePonyfilInit) {
     super(body || null, init);
-    this.headers = new PonyfillHeaders(init?.headers);
+    const headersInit = init?.headers;
+    if (headersInit == null && this.contentType && this.contentLength) {
+      // A record of default headers, which `@whatwg-node/server` writes with a single `writeHead`
+      const headers = new PonyfillHeaders({
+        'content-type': this.contentType,
+        'content-length': this.contentLength.toString(),
+      });
+      headers._markHeadersInitOwned();
+      this.headers = headers;
+    } else {
+      this.headers = new PonyfillHeaders(headersInit);
+      this.handleContentLengthHeader();
+    }
     this.status = init?.status || 200;
     this.statusText = init?.statusText ?? STATUS_CODES[this.status] ?? 'OK';
     this.url = init?.url || '';
     this.redirected = init?.redirected || false;
     this.type = init?.type || 'default';
-
-    this.handleContentLengthHeader();
   }
 
   get ok() {
