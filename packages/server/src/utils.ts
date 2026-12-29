@@ -638,6 +638,25 @@ export function sendNodeResponse(
     return endResponseWithBody(serverResponse, bufOfRes);
   }
 
+  // A ponyfill stream that nothing read yet can write its source straight to the response
+  const ponyfillBody = (
+    fetchResponse as {
+      generateBody?: () => {
+        _pipeSourceTo?: (
+          destination: NodeResponse,
+          beforeStart: (nodeRequest: NodeRequest) => void,
+          nodeRequest: NodeRequest,
+        ) => boolean;
+      } | null;
+    }
+  ).generateBody?.();
+  if (
+    ponyfillBody?._pipeSourceTo &&
+    ponyfillBody._pipeSourceTo(serverResponse, configureSocket, nodeRequest)
+  ) {
+    return;
+  }
+
   // Other fetch implementations
   const fetchBody = fetchResponse.body;
   if (fetchBody == null) {
