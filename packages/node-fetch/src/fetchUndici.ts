@@ -265,7 +265,8 @@ function getRequestBody(fetchRequest: PonyfillRequest): string | Buffer | Readab
     return fetchRequest['_buffer'];
   }
   if (fetchRequest['bodyType'] === 'String') {
-    return fetchRequest['bodyInit'] as string;
+    // Also covers `URLSearchParams`
+    return String(fetchRequest['bodyInit']);
   }
   const body = fetchRequest.body;
   if (body == null) {
@@ -274,12 +275,23 @@ function getRequestBody(fetchRequest: PonyfillRequest): string | Buffer | Readab
   return isNodeReadable(body) ? body : Readable.from(body);
 }
 
-function getRequestHeaders(fetchRequest: PonyfillRequest): Record<string, string> | string[] {
-  const headersSerializer: typeof getHeadersObj =
-    (fetchRequest.headersSerializer as any) || getHeadersObj;
-  const serialized: Record<string, string> | string[] = headersSerializer(fetchRequest.headers);
+function isUnsupportedHeader(name: string): boolean {
+  return name === 'transfer-encoding' || name === 'keep-alive' || name === 'upgrade';
+}
+
+/** Returns `null` when the headers need `node:http`. */
+function getRequestHeaders(
+  fetchRequest: PonyfillRequest,
+  serialized: Record<string, string> | string[],
+): Record<string, string> | string[] | null {
   if (Array.isArray(serialized)) {
     // Raw headers of a custom serializer, sent as they are like on `node:http`
+    for (let i = 0; i < serialized.length; i += 2) {
+      const lower = String(serialized[i]).toLowerCase();
+      if (lower === 'expect' || isUnsupportedHeader(lower)) {
+        return null;
+      }
+    }
     return serialized;
   }
   // Copied, because the headers added here must not end up in the headers the caller passed
@@ -291,7 +303,9 @@ function getRequestHeaders(fetchRequest: PonyfillRequest): Record<string, string
   let hasAuthorization = false;
   for (const name in headers) {
     const lower = name.toLowerCase();
-    if (lower === 'transfer-encoding' || lower === 'keep-alive' || lower === 'upgrade') {
+    if (lower === 'expect') {
+      return null;
+    } else if (isUnsupportedHeader(lower)) {
       delete headers[name];
     } else if (lower === 'authorization' && headers[name] != null) {
       hasAuthorization = true;
@@ -303,6 +317,24 @@ function getRequestHeaders(fetchRequest: PonyfillRequest): Record<string, string
     headers['authorization'] = `Basic ${Buffer.from(credentials).toString('base64')}`;
   }
   return headers;
+}
+
+/** Sends the request with `node:http`, reusing the headers that were already serialized. */
+function fetchNodeHttpWithHeaders<TResponseJSON, TRequestJSON>(
+  fetchRequest: PonyfillRequest<TRequestJSON>,
+  serialized: Record<string, string> | string[],
+): Promise<PonyfillResponse<TResponseJSON>> {
+  const serializer = fetchRequest.headersSerializer;
+  fetchRequest.headersSerializer = (() => {
+    // Redirects serialize their own headers.
+    fetchRequest.headersSerializer = serializer;
+    return serialized;
+  }) as any;
+  try {
+    return fetchNodeHttp(fetchRequest);
+  } finally {
+    fetchRequest.headersSerializer = serializer;
+  }
 }
 
 export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
@@ -320,7 +352,14 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
       return;
     }
     const url = fetchRequest.parsedUrl;
-    const headers = getRequestHeaders(fetchRequest);
+    const headersSerializer: typeof getHeadersObj =
+      (fetchRequest.headersSerializer as any) || getHeadersObj;
+    const serialized: Record<string, string> | string[] = headersSerializer(fetchRequest.headers);
+    const headers = getRequestHeaders(fetchRequest, serialized);
+    if (headers === null) {
+      resolve(fetchNodeHttpWithHeaders(fetchRequest, serialized));
+      return;
+    }
 
     let controller: UndiciController | undefined;
     let source: Readable | undefined;

@@ -371,7 +371,8 @@ export function fetchNodeHttp<TResponseJSON = any, TRequestJSON = any>(
         );
       } else if (fetchRequest['bodyType'] === 'String') {
         handleMaybePromise(
-          () => safeWrite(fetchRequest['bodyInit'] as string, nodeRequest),
+          // Also covers `URLSearchParams`
+          () => safeWrite(String(fetchRequest['bodyInit']), nodeRequest),
           () => endStream(nodeRequest),
           reject,
         );

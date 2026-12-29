@@ -86,7 +86,8 @@ requests for that protocol go through `node:http` instead, so those options stil
 
 `node:http` is still used when no `undici` 7 or later is installed and Node.js provides no
 compatible bundled dispatcher, such as before Node.js 24 or when the global dispatcher comes from
-`undici` 6. It is also used when a request has its own `agent` and when the global agent of
+`undici` 6. It is also used when a request has its own `agent` or an `Expect` header, when a raw
+header array of a custom serializer contains a header undici rejects, and when the global agent of
 `node:http` or `node:https` is a custom one.
 
 This option has no effect where `@whatwg-node/fetch` returns the native `fetch`: on Bun and Deno, in

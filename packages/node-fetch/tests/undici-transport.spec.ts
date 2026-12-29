@@ -50,7 +50,11 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('undici transport', () => {
 
   beforeAll(async () => {
     origin = http.createServer((req, res) => {
-      if (req.url === '/headers') {
+      if (req.url === '/echo') {
+        let body = '';
+        req.on('data', chunk => (body += chunk));
+        req.on('end', () => res.end(JSON.stringify({ body, headers: req.headers })));
+      } else if (req.url === '/headers') {
         res.end(JSON.stringify(req.headers));
       } else if (req.url === '/redirect') {
         redirectClosed = once(res, 'close');
@@ -336,5 +340,34 @@ describeIf(!globalThis.Bun && !globalThis.Deno)('undici transport', () => {
     expect(await response.text()).toBe('origin');
     controller.abort();
     await redirectClosed;
+  });
+
+  it('sends a request with an Expect header through node:http', async () => {
+    const response = await fetchPonyfill(`${url()}echo`, {
+      method: 'POST',
+      body: 'upload',
+      headers: { Expect: '100-continue' },
+    });
+    const { body, headers } = await response.json();
+    expect(body).toBe('upload');
+    expect(headers.expect).toBe('100-continue');
+  });
+
+  it('sends raw headers that undici rejects through node:http', async () => {
+    const raw = ['Host', 'localhost', 'Transfer-Encoding', 'chunked'];
+    let calls = 0;
+    const response = await fetchPonyfill(`${url()}echo`, {
+      method: 'POST',
+      body: 'upload',
+      headersSerializer: () => {
+        calls++;
+        return raw;
+      },
+    });
+    const { body, headers } = await response.json();
+    expect(body).toBe('upload');
+    expect(headers['transfer-encoding']).toBe('chunked');
+    expect(calls).toBe(1);
+    expect(raw).toEqual(['Host', 'localhost', 'Transfer-Encoding', 'chunked']);
   });
 });

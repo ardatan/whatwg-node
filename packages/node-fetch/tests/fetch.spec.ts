@@ -71,6 +71,15 @@ describe('Node Fetch Ponyfill', () => {
         const body = await response.json();
         expect(body.data).toBe('test');
       });
+      it('should accept URLSearchParams bodies', async () => {
+        const response = await fetchPonyfill(baseUrl + '/post', {
+          method: 'POST',
+          body: new URLSearchParams({ a: '1', b: 'x y' }),
+        });
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.form).toEqual({ a: '1', b: 'x y' });
+      });
       it('should accept Buffer bodies', async () => {
         const response = await fetchPonyfill(baseUrl + '/post', {
           method: 'POST',
