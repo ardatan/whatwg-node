@@ -1,6 +1,7 @@
 import { createServer, Server } from 'node:http';
 import { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from '@jest/globals';
+import { disableUndiciTransport, enableUndiciTransport } from '../../server/test/test-fetch.js';
 import { fetchPonyfill } from '../src/fetch.js';
 import { PonyfillHeaders } from '../src/Headers.js';
 import { PonyfillRequest } from '../src/Request.js';
@@ -90,7 +91,24 @@ describe('headers used for several calls', () => {
 });
 
 // Deno and Bun do not use this HTTP client
-skipIf(!!globalThis.Deno || !!globalThis.Bun)('headers used for several fetch calls', () => {
+skipIf(!!globalThis.Deno || !!globalThis.Bun)('headers used for several fetch calls', () =>
+  fetchHeadersTests(false),
+);
+skipIf(!!globalThis.Deno || !!globalThis.Bun)('headers used for several fetch calls (undici)', () =>
+  fetchHeadersTests(true),
+);
+
+function fetchHeadersTests(undici: boolean) {
+  beforeAll(() => {
+    if (undici) {
+      enableUndiciTransport();
+    }
+  });
+  afterAll(async () => {
+    if (undici) {
+      await disableUndiciTransport();
+    }
+  });
   let server: Server | undefined;
   afterEach(async () => {
     server?.closeAllConnections();
@@ -111,7 +129,13 @@ skipIf(!!globalThis.Deno || !!globalThis.Bun)('headers used for several fetch ca
     const response = await fetchPonyfill(url, { headersSerializer: () => serialized });
     expect(await response.text()).toBe('ok');
 
-    expect(rawHeaders.slice(0, 6)).toEqual(serialized);
+    if (undici) {
+      // undici writes its own `host` and `connection` headers first.
+      expect(rawHeaders.slice(0, 2)).toEqual(['host', 'localhost']);
+      expect(rawHeaders.slice(4, 8)).toEqual(serialized.slice(2));
+    } else {
+      expect(rawHeaders.slice(0, 6)).toEqual(serialized);
+    }
     expect(rawHeaders).not.toContain('0');
     expect(serialized).toEqual(['Host', 'localhost', 'X-Test', '1', 'X-Test', '2']);
   });
@@ -140,4 +164,4 @@ skipIf(!!globalThis.Deno || !!globalThis.Bun)('headers used for several fetch ca
       expect(toEntries(headers as HeadersInit)).toEqual([['x-test', '1']]);
     });
   }
-});
+}

@@ -10,3 +10,5 @@ Install `undici` 7 or later and set `WHATWG_NODE_ENABLE_UNDICI=1`, or set
 through undici's low-level `dispatch` API. This path supports HTTP/2 and honors `HTTP_PROXY`,
 `HTTPS_PROXY` and `NO_PROXY`. Requests with their own `agent`, and requests made while a custom
 global agent is installed, still go through `node:http`.
+
+On Node.js 24 and later, the undici bundled with Node.js is used when `undici` is not installed.

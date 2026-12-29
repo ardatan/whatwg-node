@@ -22,27 +22,35 @@ export interface UndiciHandler {
   onResponseError(controller: UndiciController, error: Error): void;
 }
 
+export interface UndiciDispatchOptions {
+  origin: string;
+  servername?: string | undefined;
+  path: string;
+  method: string;
+  headers: Record<string, string> | string[];
+  body: string | Buffer | NodeJS.ReadableStream | null;
+}
+
 export interface UndiciDispatcher {
-  dispatch(
-    options: {
-      origin: string;
-      path: string;
-      method: string;
-      headers: Record<string, string>;
-      body: string | Buffer | NodeJS.ReadableStream | null;
-    },
-    handler: UndiciHandler,
-  ): boolean;
+  dispatch(options: UndiciDispatchOptions, handler: UndiciHandler): boolean;
   close(): Promise<void>;
   destroy(): Promise<void>;
 }
 
-type DispatcherConstructor = new (options: Record<string, unknown>) => UndiciDispatcher;
+export type DispatcherConstructor = new (options: Record<string, unknown>) => UndiciDispatcher;
 
 export interface UndiciModule {
   Agent: DispatcherConstructor;
-  EnvHttpProxyAgent: DispatcherConstructor;
+  /** Missing for the undici bundled with Node. */
+  EnvHttpProxyAgent?: DispatcherConstructor;
 }
+
+/** The global dispatcher of Node's own `fetch`, which belongs to the application. */
+export interface SharedUndiciDispatcher {
+  shared: UndiciDispatcher;
+}
+
+export type UndiciTransport = UndiciModule | SharedUndiciDispatcher;
 
 export const ENABLE_UNDICI_TRANSPORT = Symbol.for('whatwg-node.enable-undici');
 
@@ -52,14 +60,14 @@ export function isUndiciTransportEnabled(): boolean {
   return enabledByEnv || (globalThis as Record<symbol, unknown>)[ENABLE_UNDICI_TRANSPORT] === true;
 }
 
-let cached: UndiciModule | null | undefined;
+let cached: UndiciTransport | null | undefined;
 
 /**
  * `undici` is optional and belongs to the application, so it is looked up from the
  * working directory and from the entry script. Only the dispatchers are loaded:
  * the package entry would replace the global dispatcher of Node's own `fetch`.
  */
-export function getUndici(): UndiciModule | null {
+export function getUndici(): UndiciTransport | null {
   if (cached !== undefined) {
     return cached;
   }
@@ -94,5 +102,34 @@ export function getUndici(): UndiciModule | null {
       // Not installed there, or a version without these modules.
     }
   }
+  cached ??= getBundledUndici();
   return cached;
+}
+
+const GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.2');
+// On Node 26 this slot holds a wrapper that only speaks HTTP/1.1.
+const LEGACY_GLOBAL_DISPATCHER = Symbol.for('undici.globalDispatcher.1');
+
+/** The undici that Node 24 and later ship, reached through the global dispatcher. */
+export function getBundledUndici(): UndiciTransport | null {
+  const nodeMajor = Number.parseInt(process.versions.node, 10);
+  const undiciMajor = Number.parseInt(process.versions.undici ?? '', 10);
+  if (!(nodeMajor >= 24) || !(undiciMajor >= 7)) {
+    return null;
+  }
+  // Reading this global loads the bundled undici and fills the slots.
+  if (typeof globalThis.Headers !== 'function') {
+    return null;
+  }
+  const globals = globalThis as Record<symbol, unknown>;
+  const dispatcher = (globals[GLOBAL_DISPATCHER] ?? globals[LEGACY_GLOBAL_DISPATCHER]) as
+    (UndiciDispatcher & { constructor: DispatcherConstructor }) | undefined;
+  // undici 6 uses another handler API and is the only one with this property.
+  if (typeof dispatcher?.dispatch !== 'function' || 'interceptors' in dispatcher) {
+    return null;
+  }
+  if (dispatcher.constructor?.name === 'Agent') {
+    return { Agent: dispatcher.constructor };
+  }
+  return { shared: dispatcher };
 }

@@ -68,12 +68,23 @@ Or enable it from code:
 globalThis[Symbol.for('whatwg-node.enable-undici')] = true
 ```
 
-The undici transport honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, including a `proxyEnv` set
-on the global agent of `node:http`. It also uses the TLS options of the global `https` agent.
+The undici transport sends `http:` requests through `HTTP_PROXY` and `https:` requests through
+`HTTPS_PROXY`, and skips hosts listed in `NO_PROXY`. A `proxyEnv` set on the global agent of
+`node:http` or `node:https` takes precedence for that protocol. Connection options of those global
+agents, such as `ca`, `crl`, `servername` or `lookup`, are applied as well.
 
-`node:http` is still used when `undici` cannot be found from the working directory or the entry
-script, when a request has its own `agent`, and when the global agent of `node:http` or `node:https`
-is a custom one. Bun and Deno ignore this option.
+On Node.js 24 and later, the undici bundled with Node.js is used when no `undici` 7 or later is
+installed. If the global dispatcher of Node's `fetch` is a plain `Agent`, a separate `Agent` is
+created with the same options as above. Proxy settings are then applied by this package, which only
+supports `http:` and `https:` proxies. If the global dispatcher is anything else, for example the
+proxy agent that `NODE_USE_ENV_PROXY` installs or a dispatcher set by the application, that shared
+dispatcher is reused as it is. Its own proxy, TLS and timeout settings then apply, and it is never
+closed by this package.
+
+`node:http` is still used when no `undici` 7 or later is installed and Node.js has no bundled one of
+that version, when the global dispatcher comes from `undici` 6, when a request has its own `agent`,
+and when the global agent of `node:http` or `node:https` is a custom one. Bun and Deno ignore this
+option.
 
 ### Handling file uploads with Fetch API
 

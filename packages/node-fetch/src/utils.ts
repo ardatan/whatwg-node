@@ -92,7 +92,7 @@ export function pipeThrough({
 }
 
 /** The same error as the native `fetch` of Node for a body that ends too early. */
-function createTerminatedError(cause: Error & { code?: string }) {
+export function createTerminatedError(cause: Error & { code?: string }) {
   const error = new TypeError('terminated', { cause });
   // The native error has no code, but callers may already check for `ECONNRESET`.
   return cause.code ? Object.assign(error, { code: cause.code }) : error;

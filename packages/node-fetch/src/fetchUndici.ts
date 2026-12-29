@@ -2,6 +2,7 @@ import http, { STATUS_CODES } from 'node:http';
 import https from 'node:https';
 import { getDefaultHighWaterMark, Readable, type Transform } from 'node:stream';
 import zlib from 'node:zlib';
+import { createBundledProxyDispatcher } from './bundledUndiciProxy.js';
 import { getHttpsCheckServerIdentity } from './checkServerIdentity.js';
 import {
   createRedirectRequest,
@@ -14,11 +15,14 @@ import type {
   UndiciDispatcher,
   UndiciHeaders,
   UndiciModule,
+  UndiciTransport,
 } from './getUndici.js';
+import { copyHeadersRecord } from './Headers.js';
 import type { PonyfillRequest } from './Request.js';
 import { PonyfillResponse } from './Response.js';
 import { PonyfillURL } from './URL.js';
 import {
+  createTerminatedError,
   DEFAULT_ACCEPT_ENCODING,
   getHeadersObj,
   isNodeReadable,
@@ -28,32 +32,7 @@ import {
 
 type ProxyEnv = Record<string, string | undefined>;
 
-interface GlobalAgentOptions {
-  proxyEnv?: ProxyEnv | undefined;
-  ca?: unknown;
-  cert?: unknown;
-  key?: unknown;
-  pfx?: unknown;
-  passphrase?: string;
-  rejectUnauthorized?: boolean;
-  checkServerIdentity?: unknown;
-  minVersion?: string;
-  maxVersion?: string;
-  ciphers?: string;
-}
-
-const TLS_OPTIONS = [
-  'ca',
-  'cert',
-  'key',
-  'pfx',
-  'passphrase',
-  'rejectUnauthorized',
-  'checkServerIdentity',
-  'minVersion',
-  'maxVersion',
-  'ciphers',
-] as const;
+type GlobalAgentOptions = Record<string, unknown> & { proxyEnv?: ProxyEnv | undefined };
 
 interface GlobalAgent {
   constructor: unknown;
@@ -61,6 +40,27 @@ interface GlobalAgent {
   createConnection: unknown;
   addRequest: unknown;
 }
+
+/**
+ * Options that configure the pool of a Node agent. Every other option is passed on to the
+ * connections, as Node does, so settings such as `crl`, `lookup` or `servername` still apply.
+ */
+const POOL_OPTIONS = new Set([
+  'keepAlive',
+  'keepAliveMsecs',
+  'keepAliveInitialDelay',
+  'maxSockets',
+  'maxTotalSockets',
+  'maxFreeSockets',
+  'scheduling',
+  'timeout',
+  'defaultPort',
+  'protocol',
+  'proxyEnv',
+  'path',
+  'noDelay',
+  'agentKeepAliveTimeoutBuffer',
+]);
 
 /**
  * A replaced global agent, such as a proxy agent from another library, can only be
@@ -82,87 +82,124 @@ function readProxy(env: ProxyEnv, name: string): string {
   return env[name.toLowerCase()] || env[name] || '';
 }
 
-function optionsOf(agent: http.Agent): GlobalAgentOptions {
-  return (agent as unknown as GlobalAgent).options;
+interface Transport {
+  dispatcher: UndiciDispatcher;
+  agent: http.Agent;
+  proxy: string;
+  noProxy: string;
+  /** The options of the agent when the dispatcher was built. */
+  options: [string, unknown][];
+  servername: string | undefined;
 }
 
-function proxyEnvOf(agent: http.Agent): ProxyEnv {
-  return optionsOf(agent).proxyEnv ?? process.env;
-}
-
-let dispatcher: UndiciDispatcher | undefined;
+// Each protocol follows its own global agent, as in Node.
+const transports: Record<'http:' | 'https:', Transport | undefined> = {
+  'http:': undefined,
+  'https:': undefined,
+};
 const retired = new Set<UndiciDispatcher>();
-let dispatcherKey = '';
-let httpAgent: http.Agent | undefined;
-let httpsAgent: https.Agent | undefined;
 
-function getDispatcher(undici: UndiciModule): UndiciDispatcher {
-  const httpEnv = proxyEnvOf(http.globalAgent);
-  const httpsEnv = proxyEnvOf(https.globalAgent);
-  const httpProxy = readProxy(httpEnv, 'HTTP_PROXY');
-  const httpsProxy = readProxy(httpsEnv, 'HTTPS_PROXY') || readProxy(httpsEnv, 'HTTP_PROXY');
-  const noProxy = readProxy(httpEnv, 'NO_PROXY') || readProxy(httpsEnv, 'NO_PROXY');
-  const key = `${httpProxy}\n${httpsProxy}\n${noProxy}`;
-  if (
-    dispatcher &&
-    key === dispatcherKey &&
-    httpAgent === http.globalAgent &&
-    httpsAgent === https.globalAgent
-  ) {
-    return dispatcher;
+function sameOption(current: unknown, previous: unknown): boolean {
+  if (Array.isArray(current) && Array.isArray(previous)) {
+    return current.length === previous.length && current.every((v, i) => v === previous[i]);
   }
-  const previous = dispatcher;
-  const globalOptions = optionsOf(https.globalAgent);
+  return current === previous;
+}
+
+function hasSameOptions(current: GlobalAgentOptions, previous: [string, unknown][]): boolean {
+  let i = 0;
+  for (const name in current) {
+    const entry = previous[i++];
+    if (entry === undefined || entry[0] !== name || !sameOption(current[name], entry[1])) {
+      return false;
+    }
+  }
+  return i === previous.length;
+}
+
+function getTransport(undici: UndiciModule, protocol: 'http:' | 'https:'): Transport {
+  const secure = protocol === 'https:';
+  const agent = secure ? https.globalAgent : http.globalAgent;
+  const agentOptions = (agent as unknown as GlobalAgent).options;
+  const env = agentOptions.proxyEnv ?? process.env;
+  const proxy = readProxy(env, secure ? 'HTTPS_PROXY' : 'HTTP_PROXY');
+  const noProxy = proxy ? readProxy(env, 'NO_PROXY') : '';
+  const previous = transports[protocol];
+  if (
+    previous &&
+    previous.agent === agent &&
+    previous.proxy === proxy &&
+    previous.noProxy === noProxy &&
+    hasSameOptions(agentOptions, previous.options)
+  ) {
+    return previous;
+  }
+
   const connect: Record<string, unknown> = {};
-  const checkServerIdentity = getHttpsCheckServerIdentity();
+  const checkServerIdentity = secure ? getHttpsCheckServerIdentity() : undefined;
   if (checkServerIdentity) {
     connect.checkServerIdentity = checkServerIdentity;
   }
-  for (const option of TLS_OPTIONS) {
-    if (globalOptions[option] != null) {
-      connect[option] = globalOptions[option];
+  const snapshot: [string, unknown][] = [];
+  for (const name in agentOptions) {
+    const value = agentOptions[name];
+    snapshot.push([name, Array.isArray(value) ? value.slice() : value]);
+    if (value != null && !POOL_OPTIONS.has(name)) {
+      connect[name] = value;
     }
   }
-  const options: Record<string, unknown> = {
+  const options: Record<string, unknown> & { connect: Record<string, unknown> } = {
     connect,
     allowH2: true,
     // `node:http` has no such timeouts.
     headersTimeout: 0,
     bodyTimeout: 0,
   };
-  dispatcher =
-    httpProxy || httpsProxy
-      ? new undici.EnvHttpProxyAgent({
+  if (connect.localAddress != null) {
+    options.localAddress = connect.localAddress;
+  }
+  const dispatcher = !proxy
+    ? new undici.Agent(options)
+    : !undici.EnvHttpProxyAgent
+      ? createBundledProxyDispatcher(undici.Agent, options, proxy, noProxy)
+      : new undici.EnvHttpProxyAgent({
           ...options,
           // Older undici versions do not apply `connect` to proxied requests.
           requestTls: connect,
-          httpProxy,
-          httpsProxy,
+          httpProxy: secure ? '' : proxy,
+          httpsProxy: secure ? proxy : '',
           noProxy,
-        })
-      : new undici.Agent(options);
-  dispatcherKey = key;
-  httpAgent = http.globalAgent;
-  httpsAgent = https.globalAgent;
+        });
+  const transport: Transport = {
+    dispatcher,
+    agent,
+    proxy,
+    noProxy,
+    options: snapshot,
+    servername: typeof connect.servername === 'string' ? connect.servername : undefined,
+  };
+  transports[protocol] = transport;
   if (previous) {
-    retired.add(previous);
-    previous.close().then(
-      () => retired.delete(previous),
-      () => retired.delete(previous),
+    const old = previous.dispatcher;
+    retired.add(old);
+    old.close().then(
+      () => retired.delete(old),
+      () => retired.delete(old),
     );
   }
-  return dispatcher;
+  return transport;
 }
 
 /** Closes every connection of the undici transport. */
 export async function closeUndiciTransport(): Promise<void> {
   const all = [...retired];
-  if (dispatcher) {
-    all.push(dispatcher);
+  for (const protocol of ['http:', 'https:'] as const) {
+    const transport = transports[protocol];
+    if (transport) {
+      all.push(transport.dispatcher);
+      transports[protocol] = undefined;
+    }
   }
-  dispatcher = undefined;
-  httpAgent = undefined;
-  httpsAgent = undefined;
   retired.clear();
   await Promise.all(all.map(d => d.destroy()));
 }
@@ -223,17 +260,39 @@ function getRequestBody(fetchRequest: PonyfillRequest): string | Buffer | Readab
   return isNodeReadable(body) ? body : Readable.from(body);
 }
 
-function dropUnsupportedHeaders(headers: Record<string, string>) {
-  for (const name of Object.keys(headers)) {
+function getRequestHeaders(fetchRequest: PonyfillRequest): Record<string, string> | string[] {
+  const headersSerializer: typeof getHeadersObj =
+    (fetchRequest.headersSerializer as any) || getHeadersObj;
+  const serialized: Record<string, string> | string[] = headersSerializer(fetchRequest.headers);
+  if (Array.isArray(serialized)) {
+    // Raw headers of a custom serializer, sent as they are like on `node:http`
+    return serialized;
+  }
+  // Copied, because the headers added here must not end up in the headers the caller passed
+  const headers = copyHeadersRecord(serialized);
+  headers['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
+  if (headers['user-agent'] == null && headers['User-Agent'] == null) {
+    headers['user-agent'] = 'node';
+  }
+  let hasAuthorization = false;
+  for (const name in headers) {
     const lower = name.toLowerCase();
     if (lower === 'transfer-encoding' || lower === 'keep-alive' || lower === 'upgrade') {
       delete headers[name];
+    } else if (lower === 'authorization' && headers[name] != null) {
+      hasAuthorization = true;
     }
   }
+  const url = fetchRequest.parsedUrl;
+  if ((url.username || url.password) && !hasAuthorization) {
+    const credentials = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`;
+    headers['authorization'] = `Basic ${Buffer.from(credentials).toString('base64')}`;
+  }
+  return headers;
 }
 
 export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
-  undici: UndiciModule,
+  undici: UndiciTransport,
   fetchRequest: PonyfillRequest<TRequestJSON>,
 ): Promise<PonyfillResponse<TResponseJSON>> {
   return new Promise((resolve, reject) => {
@@ -243,29 +302,26 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
       return;
     }
     const url = fetchRequest.parsedUrl;
-    const headersSerializer: typeof getHeadersObj =
-      (fetchRequest.headersSerializer as any) || getHeadersObj;
-    const headers = headersSerializer(fetchRequest.headers);
-    headers['accept-encoding'] ||= DEFAULT_ACCEPT_ENCODING;
-    if (headers['user-agent'] == null && headers['User-Agent'] == null) {
-      headers['user-agent'] = 'node';
-    }
-    if ((url.username || url.password) && headers['authorization'] == null) {
-      const credentials = `${decodeURIComponent(url.username)}:${decodeURIComponent(url.password)}`;
-      headers['authorization'] = `Basic ${Buffer.from(credentials).toString('base64')}`;
-    }
-    dropUnsupportedHeaders(headers);
+    const headers = getRequestHeaders(fetchRequest);
 
     let controller: UndiciController | undefined;
     let source: Readable | undefined;
     let ended = false;
+    let decompressed = false;
+    const bodyError = (error: Error) => {
+      if (decompressed) {
+        // `pipeThrough` maps the error itself.
+        return error;
+      }
+      return signal?.aborted ? signal.reason || error : createTerminatedError(error);
+    };
 
     const onAbort = () => {
       const error = abortError(signal!.reason);
       if (source) {
         const stream = source;
         // `node:http` also fails the body on a later tick.
-        process.nextTick(() => stream.destroy(error));
+        process.nextTick(() => stream.destroy(bodyError(error)));
         return;
       }
       reject(error);
@@ -275,9 +331,14 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
     signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
-      getDispatcher(undici).dispatch(
+      const { dispatcher, servername } =
+        'shared' in undici
+          ? { dispatcher: undici.shared, servername: undefined }
+          : getTransport(undici, url.protocol as 'http:' | 'https:');
+      dispatcher.dispatch(
         {
           origin: url.origin,
+          servername,
           path: url.pathname + url.search,
           method: fetchRequest.method,
           headers,
@@ -299,13 +360,12 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
               ? responseHeaders.location[0]
               : responseHeaders.location;
             if (location && shouldRedirect(statusCode)) {
+              // The abort listener stays until this body is drained, as on `node:http`.
               if (fetchRequest.redirect === 'error') {
-                release();
                 reject(new TypeError('Redirects are not allowed'));
                 return;
               }
               if (fetchRequest.redirect === 'follow') {
-                release();
                 try {
                   const redirectCount = redirectCounts.get(fetchRequest) ?? 0;
                   if (redirectCount >= MAX_REDIRECTS) {
@@ -347,7 +407,9 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
                 release();
                 if (!ended) {
                   ended = true;
-                  controller!.abort(error ?? new Error('Response body was closed'));
+                  controller!.abort(
+                    error instanceof Error ? error : new Error('Response body was closed'),
+                  );
                 }
                 callback(error);
               },
@@ -358,9 +420,11 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
               Array.isArray(encoding) ? encoding[0] : encoding,
             );
             if (decompressor) {
+              decompressed = true;
               pipeThrough({
                 src: stream,
                 dest: decompressor,
+                signal,
                 onError: e => {
                   if (!stream.destroyed) {
                     stream.destroy(e);
@@ -396,7 +460,7 @@ export function fetchUndici<TResponseJSON = any, TRequestJSON = any>(
             if (source) {
               if (!ended) {
                 ended = true;
-                source.destroy(toBodyError(error));
+                source.destroy(bodyError(toBodyError(error)));
               }
               return;
             }
