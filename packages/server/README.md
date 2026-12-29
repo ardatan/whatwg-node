@@ -486,7 +486,11 @@ server.once('close', async () => {
 ##### Automatic disposal
 
 `disposeOnProcessTerminate` option will register an event listener for `process` termination in
-Node.js
+Node.js.
+
+When the process receives `SIGINT` or `SIGTERM`, the adapter is disposed and the signal is then
+raised again, so the process exits as it would without this option. If your application has its own
+listener for that signal, the signal is not raised again and your application decides when to exit.
 
 ```ts
 import { createServer } from 'http'
@@ -595,7 +599,8 @@ Creates a server adapter that can handle HTTP requests across different platform
   - `fetchAPI?: Partial<FetchAPI>` - Custom Fetch API implementation (defaults to
     `@whatwg-node/fetch`)
   - `disposeOnProcessTerminate?: boolean` - **(Node.js only)** If `true`, automatically dispose the
-    adapter when the process terminates
+    adapter when the process terminates, then raise the signal again unless another listener handles
+    it
 
 **Returns:** `ServerAdapter` - An adapter instance with the following methods and properties:
 
