@@ -1,6 +1,6 @@
 ---
-'@whatwg-node/node-fetch': minor
-'@whatwg-node/fetch': minor
+'@whatwg-node/node-fetch': patch
+'@whatwg-node/fetch': patch
 ---
 
 Add an opt-in `undici` transport for Node.js. `node:http` stays the default.

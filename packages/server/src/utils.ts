@@ -496,6 +496,14 @@ export function discardUnreadNodeRequestBody(
   if (method === 'GET' || method === 'HEAD' || !rawRequest) {
     return;
   }
+  // Nothing is left to drain, so there is no need to look at either body
+  if (
+    typeof (rawRequest as IncomingMessage).resume !== 'function' ||
+    (rawRequest as IncomingMessage).readableEnded ||
+    (rawRequest as IncomingMessage).destroyed
+  ) {
+    return;
+  }
   if (nodeRequestBodyHeldByResponse.has(rawRequest as object)) {
     return;
   }
@@ -503,18 +511,12 @@ export function discardUnreadNodeRequestBody(
     nodeRequestBodyHeldByResponse.add(rawRequest as object);
     return;
   }
-  if (
-    typeof (rawRequest as IncomingMessage).resume === 'function' &&
-    !(rawRequest as IncomingMessage).readableEnded &&
-    !(rawRequest as IncomingMessage).destroyed
-  ) {
-    const drainHttpsWrapper = nativeHttpsRequestBodyDrainByIncoming.get(rawRequest as object);
-    if (drainHttpsWrapper) {
-      drainHttpsWrapper();
-      return;
-    }
-    (rawRequest as IncomingMessage).resume();
+  const drainHttpsWrapper = nativeHttpsRequestBodyDrainByIncoming.get(rawRequest as object);
+  if (drainHttpsWrapper) {
+    drainHttpsWrapper();
+    return;
   }
+  (rawRequest as IncomingMessage).resume();
 }
 
 /** The ponyfill keeps a string or binary body as it is, so there is no source behind it. */
