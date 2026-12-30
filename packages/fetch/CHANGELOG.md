@@ -1,5 +1,42 @@
 # @whatwg-node/fetch
 
+## 0.12.2
+
+### Patch Changes
+
+- [#3887](https://github.com/ardatan/whatwg-node/pull/3887)
+  [`343d3e9`](https://github.com/ardatan/whatwg-node/commit/343d3e965a70c0665c3ad9eba1fb748b76ec4aea)
+  Thanks [@ardatan](https://github.com/ardatan)! - Add an opt-in `undici`
+  transport for Node.js. `node:http` stays the default.
+
+  Install `undici` 7 or later and set `WHATWG_NODE_ENABLE_UNDICI=1`, or set
+  `globalThis[Symbol.for('whatwg-node.enable-undici')] = true`, to send HTTP and
+  HTTPS requests through undici's low-level `dispatch` API. This path supports
+  HTTP/2 and honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. Requests with
+  their own `agent`, and requests made while a custom global agent is installed,
+  still go through `node:http`.
+
+  On Node.js 24 and later, the undici bundled with Node.js is used when `undici`
+  is not installed and the global dispatcher of Node.js is compatible. If that
+  global dispatcher is not a plain `Agent`, it is reused as it is, so its own
+  proxy and TLS settings apply.
+
+  Both transports now send `URLSearchParams` request bodies.
+- Updated dependencies
+  [[`b7215b9`](https://github.com/ardatan/whatwg-node/commit/b7215b9d30b7670be822dca2b3f60dd24e095ee3),
+  [`b28f2d9`](https://github.com/ardatan/whatwg-node/commit/b28f2d914e7b2af088a22667c2b8e6491ec2462d),
+  [`dc109ba`](https://github.com/ardatan/whatwg-node/commit/dc109ba887ceffac25fa6622cf88fa5a1018df5d),
+  [`c41777e`](https://github.com/ardatan/whatwg-node/commit/c41777e9f87de3fa9b16d1b7581a2d095326c454),
+  [`a4a7731`](https://github.com/ardatan/whatwg-node/commit/a4a7731443b3362e6e497bca9aec79406bef1c9c),
+  [`e26f294`](https://github.com/ardatan/whatwg-node/commit/e26f294f1fb336bc833cad86733f1f968303863e),
+  [`c6799f8`](https://github.com/ardatan/whatwg-node/commit/c6799f88b1a8479494114b38a52972ee432808e8),
+  [`aa900ca`](https://github.com/ardatan/whatwg-node/commit/aa900cacefe99d997f945d96e5eb8fbed73f4e48),
+  [`96cc02e`](https://github.com/ardatan/whatwg-node/commit/96cc02e0a28dfccfe1e5d38a1d687464549f7da6),
+  [`8121307`](https://github.com/ardatan/whatwg-node/commit/812130708c059dcbb10d581fc39d4748b2ee6939),
+  [`e0ec2a1`](https://github.com/ardatan/whatwg-node/commit/e0ec2a17210fdab55301ec6e7daf6d143d8f39f1),
+  [`343d3e9`](https://github.com/ardatan/whatwg-node/commit/343d3e965a70c0665c3ad9eba1fb748b76ec4aea)]:
+  - @whatwg-node/node-fetch@0.9.8
+
 ## 0.12.1
 
 ### Patch Changes

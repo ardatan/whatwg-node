@@ -1,5 +1,17 @@
 # @whatwg-node/cookie-store
 
+## 0.3.1
+
+### Patch Changes
+
+- [#3977](https://github.com/ardatan/whatwg-node/pull/3977)
+  [`2778d9c`](https://github.com/ardatan/whatwg-node/commit/2778d9c74c34a1982bf42b7453c6b8db0337a76f)
+  Thanks [@ardatan](https://github.com/ardatan)! - Reject a cookie `name`,
+  `domain` or `path` with a semicolon or a control character, and a `name` with
+  an equals sign, with a `TypeError`. Before, the text after the semicolon
+  became an attribute of the cookie. Also remove only spaces and tabs around the
+  names and values of a `Cookie` header, as browsers do.
+
 ## 0.3.0
 
 ### Minor Changes

@@ -1,5 +1,143 @@
 # @whatwg-node/node-fetch
 
+## 0.9.8
+
+### Patch Changes
+
+- [#3975](https://github.com/ardatan/whatwg-node/pull/3975)
+  [`b7215b9`](https://github.com/ardatan/whatwg-node/commit/b7215b9d30b7670be822dca2b3f60dd24e095ee3)
+  Thanks [@ardatan](https://github.com/ardatan)! - Use a custom `agent` for
+  `https:` URLs even if it does not extend the `Agent` of `node:https`. Proxy
+  agents like `HttpsProxyAgent` were ignored there, and the request went out
+  without the proxy. An agent that only supports `http:` and returns a plain
+  socket now rejects an `https:` request.
+
+- [#3995](https://github.com/ardatan/whatwg-node/pull/3995)
+  [`b28f2d9`](https://github.com/ardatan/whatwg-node/commit/b28f2d914e7b2af088a22667c2b8e6491ec2462d)
+  Thanks [@ardatan](https://github.com/ardatan)! - Create the default
+  `content-type` and `content-length` headers of a `Response` without headers in
+  a record, so `@whatwg-node/server` can write them with a single `writeHead`
+  call.
+
+- [#3994](https://github.com/ardatan/whatwg-node/pull/3994)
+  [`dc109ba`](https://github.com/ardatan/whatwg-node/commit/dc109ba887ceffac25fa6622cf88fa5a1018df5d)
+  Thanks [@ardatan](https://github.com/ardatan)! - Build the URL, headers and
+  abort signal of a Node.js request only when they are read. This applies when
+  the server uses the `Request` of `@whatwg-node/node-fetch`. Subclasses of it
+  and other `Request` implementations keep building them up front.
+
+  `headers` of a `Request` from `@whatwg-node/node-fetch` is now an accessor, as
+  it is on the native `Request`, so spreading a request no longer copies it.
+  `contentType` and `contentLength` are accessors too, so that reading them
+  still gives the values from the headers.
+
+  The abort signal of an HTTP/2 request now aborts when the stream is reset.
+
+- [#3993](https://github.com/ardatan/whatwg-node/pull/3993)
+  [`c41777e`](https://github.com/ardatan/whatwg-node/commit/c41777e9f87de3fa9b16d1b7581a2d095326c454)
+  Thanks [@ardatan](https://github.com/ardatan)! - Write an unread ponyfill
+  `ReadableStream` response body straight to the Node.js response instead of
+  piping it through a Node.js `Readable`.
+
+- [#3992](https://github.com/ardatan/whatwg-node/pull/3992)
+  [`a4a7731`](https://github.com/ardatan/whatwg-node/commit/a4a7731443b3362e6e497bca9aec79406bef1c9c)
+  Thanks [@ardatan](https://github.com/ardatan)! - Allocate less when creating
+  requests and responses. `Body` sets up its fields without an intermediate
+  object, `Headers` lists the names of a record only when a lookup needs them,
+  and `Response.json` without an init reuses the body length it already knows.
+
+- [#3984](https://github.com/ardatan/whatwg-node/pull/3984)
+  [`e26f294`](https://github.com/ardatan/whatwg-node/commit/e26f294f1fb336bc833cad86733f1f968303863e)
+  Thanks [@ardatan](https://github.com/ardatan)! - Reject the body of an
+  interrupted response when it is read late.
+
+  When the connection dropped or the request was aborted before the body was
+  read, `text()`, `arrayBuffer()`, `bytes()` and `blob()` succeeded without
+  data, `json()` threw a `SyntaxError`, and `formData()` never settled after a
+  dropped connection. All of them reject now. This also applies to a `Request`
+  or `Response` created from a Node.js stream that has failed.
+
+  The errors are now the same as in the native `fetch` of Node.js, also when the
+  interruption happens during the read:
+
+  - A dropped connection rejects with `TypeError: terminated` instead of
+    `Error: aborted`. The original error is the `cause`, and `code` is still
+    `ECONNRESET`.
+  - An abort rejects with `signal.reason`. By default that is a `DOMException`
+    named `AbortError`. Before, a custom reason was ignored.
+
+- [#3806](https://github.com/ardatan/whatwg-node/pull/3806)
+  [`c6799f8`](https://github.com/ardatan/whatwg-node/commit/c6799f88b1a8479494114b38a52972ee432808e8)
+  Thanks [@Pushkar236](https://github.com/Pushkar236)! - Fix three differences
+  from native `fetch`:
+
+  - `formData()` keeps every value of a repeated field or file instead of only
+    the last one.
+  - `FormData` iterates and serializes its entries in the order they were added,
+    and `getAll()` returns a new array.
+  - Reading a `Blob` made from another `Blob` no longer throws a
+    `ReferenceError`.
+  - A `URLSearchParams` body is serialized once, so `text()` returns a string,
+    `blob()` and `buffer()` read its content, and a request with a non-empty
+    body gets a `Content-Length`.
+
+- [#3983](https://github.com/ardatan/whatwg-node/pull/3983)
+  [`aa900ca`](https://github.com/ardatan/whatwg-node/commit/aa900cacefe99d997f945d96e5eb8fbed73f4e48)
+  Thanks [@ardatan](https://github.com/ardatan)! - Read uncompressed response
+  bodies faster. They now go through a single `Readable` instead of a
+  `PassThrough`, with the same amount of buffering.
+
+- [#3807](https://github.com/ardatan/whatwg-node/pull/3807)
+  [`96cc02e`](https://github.com/ardatan/whatwg-node/commit/96cc02e0a28dfccfe1e5d38a1d687464549f7da6)
+  Thanks [@Pushkar236](https://github.com/Pushkar236)! -
+  `new Request(request, init)` keeps the members of `request` that `init` does
+  not set (method, headers, body, signal and others) instead of dropping them,
+  as native `fetch` does. The headers are copied rather than shared, a replaced
+  or dropped body gets its `Content-Length` recomputed, a `GET`/`HEAD` request
+  does not inherit a body, and `init.body: null` keeps the input body.
+
+- [#3974](https://github.com/ardatan/whatwg-node/pull/3974)
+  [`8121307`](https://github.com/ardatan/whatwg-node/commit/812130708c059dcbb10d581fc39d4748b2ee6939)
+  Thanks [@ardatan](https://github.com/ardatan)! - Do not write into the
+  `headers` given to `fetch`, `Request`, `Response` and `Response.json`. The
+  same `headers` object or `Headers` instance can now be used for several calls.
+  Before, `content-length` and `content-type` of the first body stayed in it and
+  were sent with the next body too.
+
+  Also fix `Headers` that are created from a record or another `Headers`
+  instance:
+
+  - `set` replaces a name that the record has in another case, instead of
+    keeping both values.
+  - Later changes of a native `Headers` instance are not visible in the copy.
+  - `has('set-cookie')` finds a cookie of the given record or instance.
+
+- [#3987](https://github.com/ardatan/whatwg-node/pull/3987)
+  [`e0ec2a1`](https://github.com/ardatan/whatwg-node/commit/e0ec2a17210fdab55301ec6e7daf6d143d8f39f1)
+  Thanks [@ardatan](https://github.com/ardatan)! - Make `ReadableStream` cheaper
+  for sources that produce many chunks. The controller that each `pull` receives
+  is now an instance of a class instead of a new object with its own functions
+  and getter.
+
+- [#3887](https://github.com/ardatan/whatwg-node/pull/3887)
+  [`343d3e9`](https://github.com/ardatan/whatwg-node/commit/343d3e965a70c0665c3ad9eba1fb748b76ec4aea)
+  Thanks [@ardatan](https://github.com/ardatan)! - Add an opt-in `undici`
+  transport for Node.js. `node:http` stays the default.
+
+  Install `undici` 7 or later and set `WHATWG_NODE_ENABLE_UNDICI=1`, or set
+  `globalThis[Symbol.for('whatwg-node.enable-undici')] = true`, to send HTTP and
+  HTTPS requests through undici's low-level `dispatch` API. This path supports
+  HTTP/2 and honors `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. Requests with
+  their own `agent`, and requests made while a custom global agent is installed,
+  still go through `node:http`.
+
+  On Node.js 24 and later, the undici bundled with Node.js is used when `undici`
+  is not installed and the global dispatcher of Node.js is compatible. If that
+  global dispatcher is not a plain `Agent`, it is reused as it is, so its own
+  proxy and TLS settings apply.
+
+  Both transports now send `URLSearchParams` request bodies.
+
 ## 0.9.7
 
 ### Patch Changes
@@ -268,26 +406,29 @@
 
 ### Patch Changes
 
-- Create the boundary of a `multipart/form-data` body with `crypto.randomUUID()` instead of
-  `Math.random()`. The length of the boundary is now the same for every body.
+- Create the boundary of a `multipart/form-data` body with `crypto.randomUUID()`
+  instead of `Math.random()`. The length of the boundary is now the same for
+  every body.
 - Follow redirects like the Fetch standard in the `node:http` transport:
   - Stop after 20 redirects and reject with a `TypeError`.
-  - Do not send `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and `Host` to another
-    origin.
+  - Do not send `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and
+    `Host` to another origin.
   - Reject a redirect to another origin if its URL contains credentials.
-  - Reject a 307 or 308 redirect if the body is a stream, because it cannot be sent again.
+  - Reject a 307 or 308 redirect if the body is a stream, because it cannot be
+    sent again.
 
-  **Behavior change:** a `POST` request that is redirected with 301 or 302, and any request other
-  than `GET` and `HEAD` that is redirected with 303, is now sent again as `GET` without a body.
-  Before, the method and the body were kept. Use 307 or 308 to keep them.
+  **Behavior change:** a `POST` request that is redirected with 301 or 302, and
+  any request other than `GET` and `HEAD` that is redirected with 303, is now
+  sent again as `GET` without a body. Before, the method and the body were kept.
+  Use 307 or 308 to keep them.
 
 ## 0.8.7
 
 ### Patch Changes
 
 - Escape CR, LF and `"` in multipart field names and filenames, and decode those
-  sequences when parsing `FormData`. A Blob type with characters outside printable
-  ASCII is sent as `application/octet-stream`.
+  sequences when parsing `FormData`. A Blob type with characters outside
+  printable ASCII is sent as `application/octet-stream`.
 
 ## 0.8.6
 
