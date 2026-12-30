@@ -12,6 +12,7 @@ import {
 import type { FetchAPI, FetchEvent, WaitUntilFn } from './types.js';
 
 export { isPromise, createDeferredPromise };
+export { ensureDisposableStackRegisteredForTerminateEvents } from './terminate.js';
 
 export function isAsyncIterable(body: any): body is AsyncIterable<any> {
   return (
@@ -1093,39 +1094,6 @@ export function handleResponseDecompression(response: Response, fetchAPI: FetchA
     decompressedResponseMap.set(response, decompressedResponse);
   }
   return decompressedResponse;
-}
-
-const terminateEvents = ['SIGINT', 'exit', 'SIGTERM'] as const;
-const disposableStacks = new Set<AsyncDisposableStack>();
-
-let eventListenerRegistered = false;
-
-function ensureEventListenerForDisposableStacks() {
-  if (eventListenerRegistered) {
-    return;
-  }
-  eventListenerRegistered = true;
-  for (const event of terminateEvents) {
-    globalThis.process.once(event, function terminateHandler() {
-      return Promise.allSettled(
-        [...disposableStacks].map(stack => !stack.disposed && stack.disposeAsync()),
-      );
-    });
-  }
-}
-
-export function ensureDisposableStackRegisteredForTerminateEvents(
-  disposableStack: AsyncDisposableStack,
-) {
-  if (globalThis.process) {
-    ensureEventListenerForDisposableStacks();
-    if (!disposableStacks.has(disposableStack)) {
-      disposableStacks.add(disposableStack);
-      disposableStack.defer(() => {
-        disposableStacks.delete(disposableStack);
-      });
-    }
-  }
 }
 
 let kMaxEventTargetListeners: symbol | null | undefined;

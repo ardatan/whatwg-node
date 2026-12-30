@@ -70,6 +70,8 @@ export interface ServerAdapterOptions<TServerContext> {
    * Node.js only!
    *
    * If true, the server adapter will dispose itself when the process is terminated.
+   * After the disposal finishes, the `SIGINT` or `SIGTERM` signal is raised again to end the
+   * process, unless another listener for that signal was registered.
    * If false, you have to dispose the server adapter by using the `dispose` method,
    * or [Explicit Resource Management](https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-2.html)
    */
