@@ -3,7 +3,7 @@
   "version": "0.0.157",
   "private": true,
   "dependencies": {
-    "@whatwg-node/fetch": "0.12.1",
-    "@whatwg-node/server": "0.13.4"
+    "@whatwg-node/fetch": "0.12.2",
+    "@whatwg-node/server": "0.13.5"
   }
 }

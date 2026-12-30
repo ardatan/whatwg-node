@@ -1,5 +1,95 @@
 # @whatwg-node/server
 
+## 0.13.5
+
+### Patch Changes
+
+- [#3994](https://github.com/ardatan/whatwg-node/pull/3994)
+  [`dc109ba`](https://github.com/ardatan/whatwg-node/commit/dc109ba887ceffac25fa6622cf88fa5a1018df5d)
+  Thanks [@ardatan](https://github.com/ardatan)! - Build the URL, headers and
+  abort signal of a Node.js request only when they are read. This applies when
+  the server uses the `Request` of `@whatwg-node/node-fetch`. Subclasses of it
+  and other `Request` implementations keep building them up front.
+
+  `headers` of a `Request` from `@whatwg-node/node-fetch` is now an accessor, as
+  it is on the native `Request`, so spreading a request no longer copies it.
+  `contentType` and `contentLength` are accessors too, so that reading them
+  still gives the values from the headers.
+
+  The abort signal of an HTTP/2 request now aborts when the stream is reset.
+
+- [#3991](https://github.com/ardatan/whatwg-node/pull/3991)
+  [`3fddca5`](https://github.com/ardatan/whatwg-node/commit/3fddca588163a563afac70fa56e7fea73ba9c41f)
+  Thanks [@ardatan](https://github.com/ardatan)! - Handle Node.js requests with
+  fewer closures and promise steps. The request listener now creates the
+  request, calls the handler and sends the response in one chain.
+
+- [#3993](https://github.com/ardatan/whatwg-node/pull/3993)
+  [`c41777e`](https://github.com/ardatan/whatwg-node/commit/c41777e9f87de3fa9b16d1b7581a2d095326c454)
+  Thanks [@ardatan](https://github.com/ardatan)! - Write an unread ponyfill
+  `ReadableStream` response body straight to the Node.js response instead of
+  piping it through a Node.js `Readable`.
+
+- [#4002](https://github.com/ardatan/whatwg-node/pull/4002)
+  [`0bdc162`](https://github.com/ardatan/whatwg-node/commit/0bdc1627c1c49cd8f7efe986e54fab5f5770e311)
+  Thanks [@ardatan](https://github.com/ardatan)! - Skip the body checks of the
+  request cleanup when a Node.js request has already ended or been destroyed.
+
+- [#3988](https://github.com/ardatan/whatwg-node/pull/3988)
+  [`f7b1417`](https://github.com/ardatan/whatwg-node/commit/f7b14176b6e031518b5f3a155a3c459621ab20a2)
+  Thanks [@ardatan](https://github.com/ardatan)! - Do less work for each Node.js
+  request: share the proxy handler of the abort signal between requests, look up
+  the listener limit of `node:events` once, and call the request handler without
+  a chain of temporary promises.
+
+- [#4006](https://github.com/ardatan/whatwg-node/pull/4006)
+  [`a612389`](https://github.com/ardatan/whatwg-node/commit/a612389970ea92ca69f6335e57f78eabc9ab8516)
+  Thanks [@ardatan](https://github.com/ardatan)! - End the process after
+  `disposeOnProcessTerminate` disposes the adapter on `SIGINT` or `SIGTERM`,
+  unless another listener handles that signal.
+
+- [#3974](https://github.com/ardatan/whatwg-node/pull/3974)
+  [`8121307`](https://github.com/ardatan/whatwg-node/commit/812130708c059dcbb10d581fc39d4748b2ee6939)
+  Thanks [@ardatan](https://github.com/ardatan)! - Do not write into the
+  `headers` given to `fetch`, `Request`, `Response` and `Response.json`. The
+  same `headers` object or `Headers` instance can now be used for several calls.
+  Before, `content-length` and `content-type` of the first body stayed in it and
+  were sent with the next body too.
+
+  Also fix `Headers` that are created from a record or another `Headers`
+  instance:
+
+  - `set` replaces a name that the record has in another case, instead of
+    keeping both values.
+  - Later changes of a native `Headers` instance are not visible in the copy.
+  - `has('set-cookie')` finds a cookie of the given record or instance.
+
+- [#3985](https://github.com/ardatan/whatwg-node/pull/3985)
+  [`183e9e5`](https://github.com/ardatan/whatwg-node/commit/183e9e59a81a03fb51a25f8dee41674c3e2d5e94)
+  Thanks [@ardatan](https://github.com/ardatan)! - Send a string or binary
+  response body with a single `end` call instead of `write` and `end`, and do
+  not create a stream for such a body after a request with a body.
+
+  If the client disconnects while a large body is being sent, the promise of the
+  request listener now settles. Before, it stayed pending.
+
+- [#4003](https://github.com/ardatan/whatwg-node/pull/4003)
+  [`26227ff`](https://github.com/ardatan/whatwg-node/commit/26227ff9212ebf7479ee23f90952a8634b94eeef)
+  Thanks [@ardatan](https://github.com/ardatan)! - Settle the promise of the
+  request listener when the client disconnects while a native `ReadableStream`
+  or async iterable response body is being sent. Before, it could stay pending.
+  The source of such a body is now released.
+
+- [#3976](https://github.com/ardatan/whatwg-node/pull/3976)
+  [`c7dd56d`](https://github.com/ardatan/whatwg-node/commit/c7dd56d180ea5778baa34729b40e1c4814b38ea0)
+  Thanks [@ardatan](https://github.com/ardatan)! - Check the status text and the
+  headers of a response before they are written to uWebSockets.js, like
+  `node:http` does. A response with a control character in them, for example a
+  line break, is now answered with `500` and logged.
+- Updated dependencies
+  [[`343d3e9`](https://github.com/ardatan/whatwg-node/commit/343d3e965a70c0665c3ad9eba1fb748b76ec4aea)]:
+  - @whatwg-node/fetch@0.12.2
+
 ## 0.13.4
 
 ### Patch Changes
